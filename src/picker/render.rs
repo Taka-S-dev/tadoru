@@ -10,6 +10,7 @@ use ratatui::widgets::{Block, BorderType, Borders, List, ListItem, Paragraph, Wr
 use unicode_width::UnicodeWidthStr;
 
 use super::header::{crumb_spans, mode_tabs, nav_buttons, search_location};
+use super::notice::{Notice, Tone};
 use super::{Nav, Picker, mode_index, next_search};
 use crate::browse::{self, Browser};
 use crate::ui::list::{centred_scroll, draw_scroll_thumb, highlight_line, scroll_window};
@@ -100,18 +101,16 @@ pub(super) fn fit_hints(hints: &[&str], width: usize) -> String {
 ///
 /// A notice is drawn in its own colour so it cannot be mistaken for the hints
 /// that are always there, and failures are marked apart from confirmations.
-pub(super) fn footer_line(notice: Option<&str>, hints: &str) -> Line<'static> {
-    match notice {
-        Some(text) => {
-            let failed = text.starts_with("Cannot") || text.starts_with("No ");
-            let style = if failed {
-                theme::NOTICE_BAD
-            } else {
-                theme::NOTICE
+pub(super) fn footer_line(notice: &Notice, hints: &str) -> Line<'static> {
+    match (notice.text(), notice.tone()) {
+        (Some(text), Some(tone)) => {
+            let style = match tone {
+                Tone::Info => theme::NOTICE,
+                Tone::Problem => theme::NOTICE_BAD,
             };
             Line::from(Span::styled(format!(" {text} "), style)).right_aligned()
         }
-        None => Line::from(Span::styled(hints.to_string(), theme::BORDER)).right_aligned(),
+        _ => Line::from(Span::styled(hints.to_string(), theme::BORDER)).right_aligned(),
     }
 }
 
@@ -243,7 +242,7 @@ impl Picker {
             )))
             // Shift-Tab is named by where it leads, as Tab is in browse.
             .title_bottom(footer_line(
-                self.notice.as_deref(),
+                &self.notice,
                 &fit_hints(
                     &hints.iter().map(String::as_str).collect::<Vec<_>>(),
                     list_area.width.saturating_sub(2) as usize,
@@ -462,7 +461,7 @@ impl Picker {
             // Tab goes back to whichever search was used last, so the hint
             // names it rather than leaving the reader to remember.
             .title_bottom(footer_line(
-                self.notice.as_deref(),
+                &self.notice,
                 &fit_hints(
                     &[
                         &format!("Tab: {}", self.search_mode.label()),

@@ -15,6 +15,7 @@ use unicode_width::UnicodeWidthStr;
 
 use super::header::{crumb_spans, search_location, tabs};
 use super::input::ERASE_PAUSE;
+use super::notice::{Notice, Tone};
 use super::render::{RowMarks, browse_row, footer_line, list_dir};
 use super::source::Source;
 use super::tree_view::spread_marks;
@@ -83,9 +84,8 @@ fn test_picker(root: PathBuf, mode: Mode) -> Picker {
         highlighter: Matcher::new(MatchConfig::DEFAULT.match_paths()),
         preview: None,
         frame_count: 0,
-        notice_until: None,
         clicks_blocked_until: None,
-        notice: None,
+        notice: Notice::default(),
         pinned: crate::favorites::Index::default(),
         menu: None,
         naming: None,
@@ -269,20 +269,21 @@ fn a_notice_is_told_apart_from_the_permanent_key_hints() {
     let style_of = |line: &Line<'static>| line.spans[0].style;
 
     // With nothing to say the bar is furniture, drawn like the border.
-    let idle = footer_line(None, HINTS);
+    let idle = footer_line(&Notice::default(), HINTS);
     assert_eq!(style_of(&idle), theme::BORDER);
     assert_eq!(idle.spans[0].content, HINTS);
 
     // A confirmation has to stand out from that furniture, or it reads as
     // more of it and goes unnoticed.
-    let done = footer_line(Some("Opened: report.xlsx"), HINTS);
+    let mut notice = Notice::default();
+    notice.flash("Opened: report.xlsx".into());
+    let done = footer_line(&notice, HINTS);
     assert_eq!(style_of(&done), theme::NOTICE);
     assert_ne!(style_of(&done), theme::BORDER);
 
     // A failure is marked apart from a confirmation again.
-    for bad in ["Cannot open x: denied", "No available directory in history"] {
-        assert_eq!(style_of(&footer_line(Some(bad), HINTS)), theme::NOTICE_BAD);
-    }
+    notice.problem("Cannot open x: denied".into());
+    assert_eq!(style_of(&footer_line(&notice, HINTS)), theme::NOTICE_BAD);
 }
 
 #[test]
@@ -296,7 +297,7 @@ fn a_notice_reaches_the_screen_in_its_own_colour() {
         (Mode::Dirs, theme::NOTICE_BAD),
     ] {
         let mut picker = test_picker(root.clone(), mode);
-        picker.notice = Some("Cannot open it: denied".into());
+        picker.notice.problem("Cannot open it: denied".into());
         let mut terminal = Terminal::new(TestBackend::new(90, 12)).unwrap();
         terminal
             .draw(|frame| picker.render(Rect::new(0, 0, 90, 12), frame))
@@ -648,7 +649,7 @@ fn left_at_the_top_of_a_drive_lists_the_drives() {
     assert!(
         picker
             .notice
-            .as_deref()
+            .text()
             .unwrap()
             .starts_with("Nothing selected")
     );
@@ -878,7 +879,7 @@ fn ctrl_n_names_the_selected_folder_s_favorite_from_the_screen() {
         .expect("named");
     assert_eq!(named.path, root.join("work"));
     assert!(picker.pinned.contains(&root.join("work")));
-    assert!(picker.notice.as_deref().unwrap().ends_with("is now :work"));
+    assert!(picker.notice.text().unwrap().ends_with("is now :work"));
 
     // Opens on the name it has; Esc changes nothing, an empty name clears it.
     picker.handle_key(ctrl('n'));
@@ -1292,7 +1293,7 @@ fn leaving_browse_somewhere_else_is_announced_and_can_be_undone() {
     picker.toggle_browse();
     assert_eq!(picker.root, root);
     // Saying so is what stops it happening unnoticed.
-    let notice = picker.notice.clone().expect("no notice");
+    let notice = picker.notice.text().expect("no notice").to_owned();
     assert!(notice.contains("Ctrl-Left"), "{notice}");
 
     // One key puts it back, with what had been typed there.
@@ -1312,7 +1313,7 @@ fn leaving_browse_somewhere_else_is_announced_and_can_be_undone() {
     // Nothing further back is said plainly rather than ignored.
     while picker.root_history(false) {}
     picker.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::ALT));
-    let notice = picker.notice.clone().expect("no notice");
+    let notice = picker.notice.text().expect("no notice").to_owned();
     assert!(notice.contains("No earlier"), "{notice}");
 
     crate::testing::remove_tree(&root);
@@ -1417,31 +1418,23 @@ fn opening_a_path_elsewhere_always_reports_what_happened() {
     // Launching an application changes nothing on this screen, so both
     // outcomes have to be said out loud, by name rather than by full path.
     picker.report_open(&file, Ok(()));
-    assert_eq!(picker.notice.as_deref(), Some("Opened: report.xlsx"));
+    assert_eq!(picker.notice.text(), Some("Opened: report.xlsx"));
 
     // A confirmation is about something already finished, so it retires
     // itself rather than sitting on the screen.
-    assert!(picker.notice_until.is_some());
-    picker.expire_notice();
-    assert!(picker.notice.is_some(), "it should not vanish immediately");
-    picker.notice_until = Some(std::time::Instant::now());
-    picker.expire_notice();
-    assert!(
-        picker.notice.is_none(),
-        "it should retire once its time is up"
-    );
+    assert!(picker.notice.fades());
+    assert_eq!(picker.notice.tone(), Some(Tone::Info));
 
     // A failure has to be read, so it waits for the next action instead.
     picker.report_open(
         &file,
         Err(std::io::Error::new(std::io::ErrorKind::NotFound, "missing")),
     );
-    let notice = picker.notice.clone().unwrap();
+    let notice = picker.notice.text().unwrap().to_owned();
     assert!(notice.starts_with("Cannot open report.xlsx"), "{notice}");
     assert!(notice.contains("missing"), "{notice}");
-    assert!(picker.notice_until.is_none(), "a failure must not time out");
-    picker.expire_notice();
-    assert!(picker.notice.is_some());
+    assert!(!picker.notice.fades(), "a failure must not time out");
+    assert_eq!(picker.notice.tone(), Some(Tone::Problem));
     std::fs::remove_dir_all(&root).unwrap();
 }
 
@@ -2000,7 +1993,7 @@ fn right_goes_into_the_selection_and_tab_searches_from_there() {
     std::fs::remove_dir(&inner).unwrap();
     picker.handle_key(right);
     assert_eq!(picker.mode, Mode::Dirs);
-    assert!(picker.notice.as_deref().unwrap().contains("inner"));
+    assert!(picker.notice.text().unwrap().contains("inner"));
     drop(picker);
     crate::testing::remove_tree(&root);
 }

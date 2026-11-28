@@ -104,7 +104,7 @@ impl Picker {
         }
         let root = self.tree().root.clone();
         if root.as_os_str().is_empty() {
-            self.set_notice("Open a drive to search it".into());
+            self.notice.problem("Open a drive to search it".into());
             return;
         }
         let append = query.starts_with(&self.tree_query);
@@ -343,7 +343,7 @@ impl Picker {
                 list_area.width,
             )))
             .title_bottom(footer_line(
-                self.notice.as_deref(),
+                &self.notice,
                 &fit_hints(
                     &[
                         &format!("Tab: {}", self.search_mode.label()),

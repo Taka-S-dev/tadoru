@@ -95,7 +95,7 @@ impl Picker {
                 }
             };
         }
-        self.clear_notice();
+        self.notice.clear();
         if self.places.is_some() {
             return self.handle_places_key(key);
         }
@@ -258,7 +258,8 @@ impl Picker {
                         stale.retire();
                     }
                     self.source();
-                    self.set_notice("Collecting the rest of this folder".into());
+                    self.notice
+                        .info("Collecting the rest of this folder".into());
                 }
                 Action::Continue
             }
@@ -277,7 +278,8 @@ impl Picker {
                     // Favorites keeps folders that have been deleted, so they
                     // can be unpinned, and browse has nowhere to open for one.
                     Some(path) if !path.exists() => {
-                        self.set_notice(format!("Not there any more: {}", path.display()));
+                        self.notice
+                            .problem(format!("Not there any more: {}", path.display()));
                     }
                     Some(path) => self.go_into(&path),
                     None => {}

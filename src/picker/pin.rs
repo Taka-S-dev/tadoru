@@ -8,26 +8,28 @@ use crate::Mode;
 impl Picker {
     /// Pins or unpins the folder Ctrl-B is pressed on, and says which.
     pub(super) fn toggle_pin(&mut self) {
-        let target = self.pin_target();
-        let message = match target {
-            None => "Nothing selected. Switch to browse to pin this folder.".into(),
-            Some(path) => match crate::favorites::path().and_then(|file| {
-                let added = crate::favorites::update(&file, &path, None)?;
-                crate::favorites::Index::read(&file).map(|index| (added, index))
-            }) {
-                Ok((added, index)) => {
-                    self.pinned = index;
-                    self.refresh_favorites_list();
-                    format!(
-                        "{}: {}",
-                        if added { "Pinned" } else { "Unpinned" },
-                        path.display()
-                    )
-                }
-                Err(error) => format!("Cannot update favorites: {error}"),
-            },
+        let Some(path) = self.pin_target() else {
+            self.notice
+                .problem("Nothing selected. Switch to browse to pin this folder.".into());
+            return;
         };
-        self.set_notice(message);
+        match crate::favorites::path().and_then(|file| {
+            let added = crate::favorites::update(&file, &path, None)?;
+            crate::favorites::Index::read(&file).map(|index| (added, index))
+        }) {
+            Ok((added, index)) => {
+                self.pinned = index;
+                self.refresh_favorites_list();
+                self.notice.info(format!(
+                    "{}: {}",
+                    if added { "Pinned" } else { "Unpinned" },
+                    path.display()
+                ));
+            }
+            Err(error) => self
+                .notice
+                .problem(format!("Cannot update favorites: {error}")),
+        }
     }
 
     /// The list of favorites reads the file again next time it is shown,
@@ -43,9 +45,9 @@ impl Picker {
     /// name it has, so a name can be changed as well as given.
     pub(super) fn start_naming(&mut self) {
         match self.pin_target() {
-            None => {
-                self.set_notice("Nothing selected. Switch to browse to name this folder.".into())
-            }
+            None => self
+                .notice
+                .problem("Nothing selected. Switch to browse to name this folder.".into()),
             Some(path) => {
                 let current = crate::favorites::path()
                     .and_then(|file| crate::favorites::read(&file))
@@ -85,13 +87,15 @@ impl Picker {
                     Ok(index) => {
                         self.pinned = index;
                         self.sources[mode_index(Mode::Favorites)] = None;
-                        self.set_transient_notice(if name.is_empty() {
+                        self.notice.flash(if name.is_empty() {
                             format!("Name removed: {}", path.display())
                         } else {
                             format!("{} is now :{name}", path.display())
                         });
                     }
-                    Err(error) => self.set_notice(format!("Cannot name the favorite: {error}")),
+                    Err(error) => self
+                        .notice
+                        .problem(format!("Cannot name the favorite: {error}")),
                 }
             }
             KeyCode::Backspace => {

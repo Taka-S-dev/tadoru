@@ -68,7 +68,7 @@ impl Picker {
         // A share cannot be searched, so the search is not resumed there;
         // browse of it is what there is.
         if let Err(reason) = crate::scan::scan_allowed(path) {
-            self.set_notice(format!("Opened in browse: {reason}"));
+            self.notice.info(format!("Opened in browse: {reason}"));
             return;
         }
         self.switch_to(search);
@@ -103,7 +103,8 @@ impl Picker {
                 // Favorites keeps folders that have been deleted, so they
                 // can be unpinned, and there is nowhere to go for one.
                 Some(path) if !path.exists() => {
-                    self.set_notice(format!("Not there any more: {}", path.display()));
+                    self.notice
+                        .problem(format!("Not there any more: {}", path.display()));
                 }
                 Some(path) => self.go_to_place(&path),
                 None => {}

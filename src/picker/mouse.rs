@@ -139,7 +139,7 @@ impl Picker {
                 .find(|(area, _)| area.contains(position))
             {
                 let dir = dir.clone();
-                self.clear_notice();
+                self.notice.clear();
                 if self.mode != Mode::Browse {
                     self.set_root(dir);
                     return;

@@ -4,6 +4,7 @@
 mod header;
 mod input;
 mod mouse;
+mod notice;
 mod pin;
 mod places;
 mod render;
@@ -23,6 +24,7 @@ use nucleo::{Config as MatchConfig, Matcher};
 use ratatui::layout::Rect;
 
 use self::header::Tab;
+use self::notice::Notice;
 use self::source::Source;
 use self::terminal::{ActionScreen, TerminalGuard, wait_for_return};
 use crate::browse::Browser;
@@ -36,9 +38,6 @@ type Error = Box<dyn std::error::Error>;
 const TICK_MS: u64 = 10;
 
 const POLL: Duration = Duration::from_millis(16);
-
-/// How long a confirmation stays before retiring itself.
-const NOTICE_LINGER: Duration = Duration::from_secs(3);
 
 const MODE_ORDER: [Mode; 5] = [
     Mode::Dirs,
@@ -115,12 +114,10 @@ struct Picker {
     preview: Option<(PathBuf, Vec<String>)>,
     /// Drives the spinner.
     frame_count: u32,
-    /// When a notice should disappear on its own. Confirmations say something
-    /// that already finished, so they go quiet; failures wait to be read.
-    notice_until: Option<std::time::Instant>,
     /// Until when a click is treated as left over from the previous screen.
     clicks_blocked_until: Option<std::time::Instant>,
-    notice: Option<String>,
+    /// The message on the bottom border.
+    notice: Notice,
     pinned: crate::favorites::Index,
     menu: Option<crate::action_menu::Menu>,
     /// The folder whose favorite is being named, and the name typed so far,
@@ -188,13 +185,11 @@ enum Action {
 }
 
 pub fn run(args: PickArgs, root: PathBuf, config: Config) -> Result<Option<PathBuf>, Error> {
-    let (pinned, notice) = match crate::favorites::Index::load() {
-        Ok(index) => (index, None),
-        Err(error) => (
-            crate::favorites::Index::default(),
-            Some(format!("Cannot load favorite markers: {error}")),
-        ),
-    };
+    let mut notice = Notice::default();
+    let pinned = crate::favorites::Index::load().unwrap_or_else(|error| {
+        notice.problem(format!("Cannot load favorite markers: {error}"));
+        crate::favorites::Index::default()
+    });
     let (mode, refused) = opening_screen(args.mode, &root);
     let mut picker = Picker {
         sources: std::array::from_fn(|_| None),
@@ -211,7 +206,6 @@ pub fn run(args: PickArgs, root: PathBuf, config: Config) -> Result<Option<PathB
         highlighter: Matcher::new(MatchConfig::DEFAULT.match_paths()),
         preview: None,
         frame_count: 0,
-        notice_until: None,
         clicks_blocked_until: None,
         notice,
         pinned,
@@ -244,7 +238,7 @@ pub fn run(args: PickArgs, root: PathBuf, config: Config) -> Result<Option<PathB
     };
     picker.after_action = args.after_action;
     if let Some(reason) = refused {
-        picker.set_notice(reason);
+        picker.notice.info(reason);
     }
     picker.set_query(&args.query);
 
@@ -540,7 +534,8 @@ impl Picker {
             // quietly becoming a search of somewhere else.
             if self.root != before {
                 let root = self.root.display().to_string();
-                self.set_notice(format!("Searching from {root}  Ctrl-Left: back"));
+                self.notice
+                    .info(format!("Searching from {root}  Ctrl-Left: back"));
             }
             self.browser_root = self.root.clone();
         }
@@ -596,7 +591,7 @@ impl Picker {
             if self.in_tree() {
                 dirty |= self.tick_tree_search();
             }
-            dirty |= self.expire_notice();
+            dirty |= self.notice.expire();
             // Draw only once the input queue is empty. A burst of scroll
             // events then costs one redraw at the end instead of one per
             // notch, which is what made the picker stop answering during a
@@ -669,7 +664,7 @@ impl Picker {
                         let action_screen = ActionScreen::enter()?;
                         eprintln!("\n{name}\nTarget: {}", target.display());
                         let result = action.execute_terminal(&target);
-                        let message = match result {
+                        let message = match &result {
                             Ok(status) => format!("{name}: {status}"),
                             Err(error) => format!("{name}: {error}"),
                         };
@@ -677,16 +672,21 @@ impl Picker {
                         let pause = wait_for_return();
                         drop(action_screen);
                         terminal = TerminalGuard::enter(self.config.mouse)?;
-                        self.set_notice(message);
+                        match result {
+                            Ok(status) if status.success() => self.notice.info(message),
+                            _ => self.notice.problem(message),
+                        }
                         pause?;
                         self.preview = None;
                         if let Some(browser) = &mut self.browser {
                             browser.refresh();
                         }
                     } else {
-                        self.set_notice(match action.execute_detached(&target) {
-                            Ok(Some(path)) => format!("Temporary copy: {}", path.display()),
-                            Ok(None) => format!(
+                        match action.execute_detached(&target) {
+                            Ok(Some(path)) => self
+                                .notice
+                                .info(format!("Temporary copy: {}", path.display())),
+                            Ok(None) => self.notice.info(format!(
                                 "{}: {}",
                                 if matches!(action, crate::actions::Action::Copy) {
                                     "Copied"
@@ -694,9 +694,9 @@ impl Picker {
                                     "Started"
                                 },
                                 name
-                            ),
-                            Err(error) => format!("{name}: {error}"),
-                        });
+                            )),
+                            Err(error) => self.notice.problem(format!("{name}: {error}")),
+                        }
                     }
                     // What follows: the action's own say, else the run's.
                     match action.then().unwrap_or(self.after_action) {
@@ -774,8 +774,8 @@ impl Picker {
             .unwrap_or(target.as_os_str())
             .to_string_lossy();
         match result {
-            Ok(()) => self.set_transient_notice(format!("Opened: {name}")),
-            Err(error) => self.set_notice(format!("Cannot open {name}: {error}")),
+            Ok(()) => self.notice.flash(format!("Opened: {name}")),
+            Err(error) => self.notice.problem(format!("Cannot open {name}: {error}")),
         }
     }
 
@@ -797,40 +797,10 @@ impl Picker {
         }
     }
 
-    /// A message that stays until the next action replaces it, for anything
-    /// the reader has to act on.
-    fn set_notice(&mut self, text: String) {
-        self.notice = Some(text);
-        self.notice_until = None;
-    }
-
-    /// A message that goes quiet on its own, for confirming something finished.
-    fn set_transient_notice(&mut self, text: String) {
-        self.notice = Some(text);
-        self.notice_until = Some(std::time::Instant::now() + NOTICE_LINGER);
-    }
-
-    fn clear_notice(&mut self) {
-        self.notice = None;
-        self.notice_until = None;
-    }
-
-    /// Retires a confirmation once its time is up. Says whether it did, so the
-    /// caller knows the screen needs redrawing.
-    fn expire_notice(&mut self) -> bool {
-        let due = self
-            .notice_until
-            .is_some_and(|until| std::time::Instant::now() >= until);
-        if due {
-            self.clear_notice();
-        }
-        due
-    }
-
     /// Runs a navigation button. Kept beside the key handling it mirrors, so
     /// clicking and pressing the key cannot drift apart.
     fn navigate(&mut self, nav: Nav) {
-        self.clear_notice();
+        self.notice.clear();
         // In browse the buttons walk the folders visited; in the search modes
         // they walk the folders the search has started from. Both answer the
         // same question, which is how to get back to where this began.
@@ -838,14 +808,16 @@ impl Picker {
             match nav {
                 Nav::Up => match self.root.parent().map(Path::to_path_buf) {
                     Some(parent) => self.set_root(parent),
-                    None => self.set_notice("Already at the top of the drive".into()),
+                    None => self
+                        .notice
+                        .problem("Already at the top of the drive".into()),
                 },
                 Nav::Back | Nav::Forward => {
                     if self.root_history(nav == Nav::Forward) {
                         let root = self.root.display().to_string();
-                        self.set_notice(format!("Searching from {root}"));
+                        self.notice.info(format!("Searching from {root}"));
                     } else {
-                        self.set_notice("No earlier search location".into());
+                        self.notice.problem("No earlier search location".into());
                     }
                 }
             }
@@ -865,7 +837,8 @@ impl Picker {
                 if self.browser().history(nav == Nav::Forward) {
                     self.preview = None;
                 } else {
-                    self.set_notice("No available directory in history".into());
+                    self.notice
+                        .problem("No available directory in history".into());
                 }
             }
         }
@@ -874,7 +847,9 @@ impl Picker {
     fn reload_pinned(&mut self) {
         match crate::favorites::Index::load() {
             Ok(index) => self.pinned = index,
-            Err(error) => self.set_notice(format!("Cannot load favorite markers: {error}")),
+            Err(error) => self
+                .notice
+                .problem(format!("Cannot load favorite markers: {error}")),
         }
     }
 }
