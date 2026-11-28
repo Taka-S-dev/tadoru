@@ -15,6 +15,7 @@ mod shim;
 #[cfg(test)]
 mod testing;
 mod tree;
+mod ui;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;

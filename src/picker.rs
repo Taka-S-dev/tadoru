@@ -15,17 +15,22 @@ use nucleo::pattern::{CaseMatching, Normalization};
 use nucleo::{Config as MatchConfig, Matcher, Nucleo};
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, List, ListItem, Paragraph, Wrap};
 use ratatui::{Terminal, TerminalOptions, Viewport};
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthStr;
 
 use crate::browse::{self, Browser};
 use crate::config::Config;
 use crate::icons;
 use crate::open;
 use crate::scan::{self, Entry};
+use crate::ui::list::{
+    centred_scroll, draw_scroll_thumb, highlight_line, match_spans, scroll_window,
+};
+use crate::ui::text::{fit, keep_the_end};
+use crate::ui::theme;
 use crate::{Mode, PickArgs};
 
 type Error = Box<dyn std::error::Error>;
@@ -2325,7 +2330,7 @@ impl Picker {
                     "Cannot load {}: {error}\nTab: browse  F5: retry  Esc: cancel",
                     mode.label()
                 ))
-                .style(Style::default().fg(Color::Red))
+                .style(theme::ERROR)
                 .wrap(Wrap { trim: false }),
                 rows_area,
             );
@@ -2918,8 +2923,8 @@ impl Picker {
             ),
             _ => (" Recent ", " Enter: cd  Right: go  ^B: pin  Esc "),
         };
-        let panel = crate::action_menu::float(area, width, height);
-        let inner = crate::action_menu::open_panel(panel, frame, title, footer);
+        let panel = crate::ui::panel::float(area, width, height);
+        let inner = crate::ui::panel::open_panel(panel, frame, title, footer);
         let [prompt_area, info_area, rows_area] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Length(1),
@@ -2952,7 +2957,7 @@ impl Picker {
         if let Some(error) = &source.scan_error {
             frame.render_widget(
                 Paragraph::new(format!("{error}\nF5: retry"))
-                    .style(Style::default().fg(Color::Red))
+                    .style(theme::ERROR)
                     .wrap(Wrap { trim: false }),
                 rows_area,
             );
@@ -3053,9 +3058,7 @@ impl Picker {
             .take(inner.height as usize)
             .map(|n| {
                 let style = if n.ends_with(std::path::MAIN_SEPARATOR) {
-                    Style::default()
-                        .fg(Color::Blue)
-                        .add_modifier(Modifier::BOLD)
+                    theme::PREVIEW_DIR
                 } else {
                     Style::default()
                 };
@@ -3073,29 +3076,6 @@ impl Picker {
             .collect();
         frame.render_widget(List::new(items), inner);
     }
-}
-
-/// Trims `text` to `width` terminal columns, ending in an ellipsis when it does
-/// not fit. Counts display width, so a Japanese name is not cut mid-cell.
-fn fit(text: &str, width: usize) -> String {
-    if width == 0 {
-        return String::new();
-    }
-    if text.width() <= width {
-        return text.to_string();
-    }
-    let mut out = String::new();
-    let mut used = 0;
-    for c in text.chars() {
-        let w = c.width().unwrap_or(0);
-        if used + w > width - 1 {
-            break;
-        }
-        out.push(c);
-        used += w;
-    }
-    out.push('…');
-    out
 }
 
 /// A favorite marker takes the icon slot, including when Nerd Font icons are disabled.
@@ -3187,93 +3167,6 @@ fn footer_line(notice: Option<&str>, hints: &str) -> Line<'static> {
             Line::from(Span::styled(format!(" {text} "), style)).right_aligned()
         }
         None => Line::from(Span::styled(hints.to_string(), theme::BORDER)).right_aligned(),
-    }
-}
-
-/// The row to draw first, given where the last frame started.
-///
-/// The window only moves when the selection would fall outside it, which is
-/// how a list is normally read: the cursor travels to the edge and the rows
-/// start moving only once it is there. Recomputing the start from the
-/// selection alone glued the selection to the bottom row for good, once the
-/// list was longer than the screen.
-fn scroll_window(first: usize, selected: usize, count: usize, height: usize) -> usize {
-    if height == 0 {
-        return 0;
-    }
-    let first = first.min(count.saturating_sub(height));
-    if selected < first {
-        selected
-    } else if selected >= first + height {
-        selected + 1 - height
-    } else {
-        first
-    }
-}
-
-/// First visible row that puts `focus` in the middle of a `height`-tall window.
-///
-/// The parent column is context, so the folders either side of the current one
-/// matter as much as the row itself; pinning it to the last line hid them and
-/// left the marker against the bottom edge. Near the ends of the list the
-/// window stops rather than scrolling past them.
-fn centred_scroll(focus: usize, len: usize, height: usize) -> usize {
-    if height == 0 || len <= height {
-        return 0;
-    }
-    focus
-        .saturating_sub(height / 2)
-        .min(len.saturating_sub(height))
-}
-
-/// Where a scrollbar's thumb goes, as its first row and its length, or
-/// `None` when every row already fits.
-///
-/// The thumb reaches an end of the track only when the window reaches that
-/// end of the list. Rounding alone parks it on the last row while rows are
-/// still hidden below, which is the one thing a scrollbar must not say.
-fn scroll_thumb(first: usize, count: usize, height: usize) -> Option<(usize, usize)> {
-    if height == 0 || count <= height {
-        return None;
-    }
-    let len = (height * height / count).max(1);
-    let travel = height - len;
-    let last = count - height;
-    let first = first.min(last);
-    let start = if first == 0 {
-        0
-    } else if first == last {
-        travel
-    } else {
-        let start = (first * travel + last / 2) / last;
-        // A track too short to leave a row between its ends has nowhere
-        // else to put a position in the middle.
-        if travel >= 2 {
-            start.clamp(1, travel - 1)
-        } else {
-            start
-        }
-    };
-    Some((start, len))
-}
-
-/// Draws the thumb over a column that already holds a vertical line, so the
-/// line is the track and no row gives up a column of width to it.
-fn draw_scroll_thumb(
-    buffer: &mut ratatui::buffer::Buffer,
-    x: u16,
-    y: u16,
-    height: u16,
-    first: usize,
-    count: usize,
-) {
-    let Some((start, len)) = scroll_thumb(first, count, height as usize) else {
-        return;
-    };
-    for row in start..start + len {
-        if let Some(cell) = buffer.cell_mut((x, y + row as u16)) {
-            cell.set_symbol("┃").set_style(theme::SCROLL);
-        }
     }
 }
 
@@ -3514,143 +3407,8 @@ fn list_dir(dir: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Colours from fzf's default dark theme, by 256-colour index, so the picker
-/// looks like the fzf-based commands it replaces.
-mod theme {
-    use ratatui::style::{Color, Modifier, Style};
-
-    pub const BORDER: Style = Style::new().fg(Color::Indexed(240));
-    /// The scrollbar's thumb, drawn over a border line. A heavier line in a
-    /// lighter grey, so it reads by shape as well as by colour.
-    pub const SCROLL: Style = Style::new().fg(Color::Indexed(248));
-    pub const PROMPT: Style = Style::new().fg(Color::Indexed(110));
-    pub const INFO: Style = Style::new().fg(Color::Indexed(144));
-    pub const HEADER: Style = Style::new().fg(Color::Indexed(109));
-    pub const POINTER: Style = Style::new().fg(Color::Indexed(161));
-    pub const MATCH: Style = Style::new().fg(Color::Indexed(108));
-    /// Directories in the column being worked in. Bright enough to read on a
-    /// black background, which the terminal's own blue is not.
-    pub const DIR: Style = Style::new().fg(Color::Indexed(75));
-    /// The side columns are context, not the subject, so they are muted and
-    /// the eye lands on the middle column.
-    pub const SIDE: Style = Style::new().fg(Color::Indexed(244));
-    pub const SIDE_DIR: Style = Style::new().fg(Color::Indexed(67));
-    /// Marks the middle column's directory inside a side column. It borrows the
-    /// pointer's colour so it reads as related to the cursor, and stands out
-    /// against a column of blue folders; the background and the bar stay with
-    /// the focused column, which is what says where the cursor actually is.
-    pub const HERE: Style = Style::new()
-        .fg(Color::Indexed(161))
-        .add_modifier(Modifier::BOLD);
-    /// The ancestors in the header path, kept quiet so the folder in view reads
-    /// as the subject rather than as more of the mode tabs beside it.
-    pub const TRAIL: Style = Style::new().fg(Color::Indexed(244));
-    /// A message about something that just happened. The key hints it replaces
-    /// are permanent furniture drawn in the border colour, so a notice left in
-    /// that colour reads as furniture too and goes unnoticed.
-    pub const NOTICE: Style = Style::new()
-        .fg(Color::Indexed(109))
-        .add_modifier(Modifier::BOLD);
-    pub const NOTICE_BAD: Style = Style::new()
-        .fg(Color::Indexed(161))
-        .add_modifier(Modifier::BOLD);
-    pub const HERE_PATH: Style = Style::new()
-        .fg(Color::Indexed(255))
-        .add_modifier(Modifier::BOLD);
-    pub const CURRENT: Style = Style::new()
-        .fg(Color::Indexed(255))
-        .bg(Color::Indexed(236))
-        .add_modifier(Modifier::BOLD);
-}
-
 /// Shown next to the counts while a scan is still feeding the list.
 const SPINNER: [char; 4] = ['|', '/', '-', '\\'];
-
-/// Builds one row, colouring the characters at `indices` (sorted, char positions).
-/// The current row gets fzf's pointer bar in the gutter.
-fn highlight_line(current: bool, text: &str, indices: &[u32]) -> Line<'static> {
-    let pointer = if current {
-        Span::styled("▌ ", theme::POINTER)
-    } else {
-        Span::raw("  ")
-    };
-    let mut spans = vec![pointer];
-    spans.extend(match_spans(text, indices));
-    Line::from(spans)
-}
-
-/// `text` in runs, the characters at `indices` (sorted, char positions) coloured.
-fn match_spans(text: &str, indices: &[u32]) -> Vec<Span<'static>> {
-    let matched = theme::MATCH;
-    let mut spans = Vec::new();
-    let mut next = indices.iter().peekable();
-    let mut run_start = 0;
-    let mut run_hit = false;
-    for (pos, (byte, _)) in text.char_indices().enumerate() {
-        let hit = next.peek().is_some_and(|&&i| i as usize == pos);
-        if hit {
-            next.next();
-        }
-        if hit != run_hit && byte > run_start {
-            let style = if run_hit { matched } else { Style::default() };
-            spans.push(Span::styled(text[run_start..byte].to_string(), style));
-            run_start = byte;
-        }
-        run_hit = hit;
-    }
-    if run_start < text.len() {
-        let style = if run_hit { matched } else { Style::default() };
-        spans.push(Span::styled(text[run_start..].to_string(), style));
-    }
-    spans
-}
-
-/// `text` cut to `width` columns from the front, since the end of a path is
-/// what tells places apart, with `hits` (sorted char positions) moved to
-/// match. A favorite's name, the `:name` before the two spaces, is kept
-/// whole and the path after it is what gets cut.
-fn keep_the_end(text: &str, hits: &[u32], width: usize) -> (String, Vec<u32>) {
-    if text.width() <= width {
-        return (text.to_string(), hits.to_vec());
-    }
-    let (head, rest) = match text.strip_prefix(':').and_then(|_| text.find("  ")) {
-        Some(at) => text.split_at(at + 2),
-        None => ("", text),
-    };
-    let head_chars = head.chars().count();
-    let room = width.saturating_sub(head.width());
-    // Kept from the end, leaving one column for the ellipsis.
-    let mut kept = 0;
-    let mut used = 1;
-    for ch in rest.chars().rev() {
-        let w = ch.width().unwrap_or(0);
-        if used + w > room {
-            break;
-        }
-        used += w;
-        kept += 1;
-    }
-    let rest_chars = rest.chars().count();
-    let dropped = rest_chars - kept;
-    let tail: String = rest.chars().skip(dropped).collect();
-    let shown = format!("{head}…{tail}");
-    // Positions in the head stay; in the tail they move left by the chars
-    // dropped, less the one the ellipsis takes; in between they are gone.
-    let moved = hits
-        .iter()
-        .filter_map(|&i| {
-            let i = i as usize;
-            if i < head_chars {
-                Some(i as u32)
-            } else if i >= head_chars + dropped {
-                Some((i - dropped + 1) as u32)
-            } else {
-                None
-            }
-        })
-        .collect();
-    (shown, moved)
-}
 
 /// Shares out the matched characters of `display`, a path relative to the
 /// tree's root, among the rows that show it: each folder on the way and the
@@ -3818,6 +3576,8 @@ impl Drop for TerminalGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use ratatui::style::Color;
 
     #[test]
     fn favorite_marker_stays_yellow_and_preserves_matches_without_nerd_icons() {
@@ -3987,20 +3747,6 @@ mod tests {
         assert_eq!(picker.browser().selected_path(), selected);
         drop(picker);
         std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn the_parent_column_keeps_the_current_folder_off_the_edges() {
-        // Short lists never scroll.
-        assert_eq!(centred_scroll(0, 3, 10), 0);
-        assert_eq!(centred_scroll(2, 3, 10), 0);
-        // In a long list the row sits in the middle, with context either side.
-        assert_eq!(centred_scroll(20, 100, 10), 15);
-        // Near the start and the end the window stops instead of overshooting.
-        assert_eq!(centred_scroll(1, 100, 10), 0);
-        assert_eq!(centred_scroll(99, 100, 10), 90);
-        // A zero-height column asks for nothing.
-        assert_eq!(centred_scroll(5, 100, 0), 0);
     }
 
     #[test]
@@ -4205,70 +3951,6 @@ mod tests {
         picker.source().finish_scan();
         assert!(!picker.source().truncated.load(Ordering::Acquire));
         crate::testing::remove_tree(&root);
-    }
-
-    #[test]
-    fn the_cursor_walks_the_window_before_the_rows_start_moving() {
-        // Ten rows on screen, forty in the list.
-        let (count, height) = (40, 10);
-        let mut first = 0;
-
-        // Walking down: the rows hold still until the cursor reaches the last
-        // line, then move one at a time.
-        for selected in 0..height {
-            first = scroll_window(first, selected, count, height);
-            assert_eq!(first, 0, "moved early at {selected}");
-        }
-        first = scroll_window(first, height, count, height);
-        assert_eq!(first, 1);
-
-        // Now at the bottom of the window. Walking back up must bring the
-        // cursor up the screen, not drag the rows with it, which is what
-        // recomputing the start from the selection alone used to do.
-        let mut selected = height;
-        for step in 1..height {
-            selected -= 1;
-            let before = first;
-            first = scroll_window(first, selected, count, height);
-            assert_eq!(first, before, "rows moved at step {step}");
-        }
-        // Only once the cursor is on the first line do the rows follow.
-        selected -= 1;
-        first = scroll_window(first, selected, count, height);
-        assert_eq!(first, 0);
-
-        // A jump lands the target on screen rather than off it.
-        assert_eq!(scroll_window(0, 39, count, height), 30);
-        assert_eq!(scroll_window(30, 0, count, height), 0);
-        // A list that shrank pulls the start back to where rows still exist.
-        assert_eq!(scroll_window(30, 2, 20, height), 2);
-        // One that now fits entirely starts at the top.
-        assert_eq!(scroll_window(30, 2, 5, height), 0);
-        // No room to draw anything is not a panic.
-        assert_eq!(scroll_window(7, 3, count, 0), 0);
-    }
-
-    #[test]
-    fn the_thumb_touches_an_end_only_when_the_list_does() {
-        assert_eq!(scroll_thumb(0, 10, 10), None);
-        assert_eq!(scroll_thumb(0, 40, 0), None);
-        for height in [2, 3, 7, 10] {
-            for count in height + 1..=120 {
-                let last = count - height;
-                let mut previous = 0;
-                for first in 0..=last {
-                    let (start, len) = scroll_thumb(first, count, height).unwrap();
-                    let at = format!("{first}/{count} in {height}");
-                    assert!(len >= 1 && start + len <= height, "{at}");
-                    assert!(start >= previous, "thumb moved back at {at}");
-                    previous = start;
-                    if height - len >= 2 {
-                        assert_eq!(start == 0, first == 0, "{at}");
-                        assert_eq!(start + len == height, first == last, "{at}");
-                    }
-                }
-            }
-        }
     }
 
     #[test]
@@ -6516,33 +6198,6 @@ mod tests {
         }
     }
 
-    fn pieces(line: &Line) -> Vec<(String, bool)> {
-        line.spans
-            .iter()
-            .map(|s| {
-                (
-                    s.content.to_string(),
-                    s.style.fg == Some(Color::Indexed(108)),
-                )
-            })
-            .collect()
-    }
-
-    #[test]
-    fn a_long_place_keeps_its_end_and_its_name_with_the_matches_moved() {
-        // Fits: nothing changes.
-        assert_eq!(keep_the_end("abc", &[0, 2], 10), ("abc".into(), vec![0, 2]));
-        // Cut from the front, one column left for the ellipsis; a hit in the
-        // dropped part goes, the rest move with the text.
-        let (shown, hits) = keep_the_end("0123456789", &[1, 7, 9], 5);
-        assert_eq!(shown, "…6789");
-        assert_eq!(hits, [2, 4]);
-        // The name of a favorite stays whole; its hits stay put.
-        let (shown, hits) = keep_the_end(":work  C:\\a\\b\\work", &[1, 2, 14, 15], 12);
-        assert_eq!(shown, ":work  …work");
-        assert_eq!(hits, [1, 2, 8, 9]);
-    }
-
     #[test]
     fn matched_letters_are_shared_out_among_the_rows_of_a_path() {
         let sep = std::path::MAIN_SEPARATOR;
@@ -6568,54 +6223,6 @@ mod tests {
         spread_marks(&ui, &format!("src{sep}ui"), &[5], &mut marks);
         assert_eq!(marks[&ui], [1]);
         assert!(!marks.contains_key(&root));
-    }
-
-    #[test]
-    fn highlights_runs_of_matched_chars() {
-        let line = highlight_line(true, "openssl", &[0, 1, 2]);
-        assert_eq!(
-            pieces(&line),
-            vec![
-                ("▌ ".into(), false),
-                ("ope".into(), true),
-                ("nssl".into(), false)
-            ]
-        );
-    }
-
-    #[test]
-    fn highlights_scattered_and_multibyte_chars() {
-        let line = highlight_line(false, r"ドキュメント\src", &[1, 7]);
-        assert_eq!(
-            pieces(&line),
-            vec![
-                ("  ".into(), false),
-                ("ド".into(), false),
-                ("キ".into(), true),
-                ("ュメント\\".into(), false),
-                ("s".into(), true),
-                ("rc".into(), false)
-            ]
-        );
-    }
-
-    #[test]
-    fn no_indices_means_plain_text() {
-        let line = highlight_line(false, "docs", &[]);
-        assert_eq!(
-            pieces(&line),
-            vec![("  ".into(), false), ("docs".into(), false)]
-        );
-    }
-
-    #[test]
-    fn fit_trims_by_display_width() {
-        assert_eq!(fit("docs", 10), "docs");
-        assert_eq!(fit("devsense.composer-php", 10), "devsense.…");
-        // Japanese names take two columns per character.
-        assert_eq!(fit("画面録画", 8), "画面録画");
-        assert_eq!(fit("画面録画", 7), "画面録…");
-        assert_eq!(fit("anything", 0), "");
     }
 
     #[test]

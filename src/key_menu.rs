@@ -10,13 +10,15 @@
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Constraint, Layout, Position, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{List, ListItem};
 use unicode_width::UnicodeWidthStr;
 
 use crate::Mode;
-use crate::action_menu::{ARROW, ARROW_STYLE, KEY_STYLE, SELECTED_STYLE, float, open_panel};
+use crate::action_menu::ARROW;
+use crate::ui::panel::{float, open_panel};
+use crate::ui::theme;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
@@ -230,15 +232,12 @@ impl KeyMenu {
         ])
         .areas(inner);
         self.mouse_rows = rows;
-        let shortcut_style = Style::default().fg(Color::DarkGray);
+        let shortcut_style = theme::MUTED;
         let width = rows.width as usize;
         let mut items: Vec<ListItem> = Vec::new();
         for (index, entry) in self.entries.iter().enumerate() {
             if index == self.tabs {
-                items.push(
-                    ListItem::new("─".repeat(width))
-                        .style(Style::default().fg(Color::Indexed(238))),
-                );
+                items.push(ListItem::new("─".repeat(width)).style(theme::RULE));
             }
             let used = 2 + 1 + ARROW.width() + entry.name.width() + entry.shortcut.width();
             let name_style = if entry.command == Command::Go(self.here) {
@@ -248,15 +247,15 @@ impl KeyMenu {
             };
             let line = Line::from(vec![
                 Span::raw(if index == self.selected { "▌ " } else { "  " }),
-                Span::styled(entry.key.to_string(), KEY_STYLE),
-                Span::styled(ARROW, ARROW_STYLE),
+                Span::styled(entry.key.to_string(), theme::KEY),
+                Span::styled(ARROW, theme::ARROW),
                 Span::styled(entry.name, name_style),
                 // The shortcuts line up down the right edge.
                 Span::raw(" ".repeat(width.saturating_sub(used + 1))),
                 Span::styled(entry.shortcut, shortcut_style),
             ]);
             items.push(ListItem::new(line).style(if index == self.selected {
-                SELECTED_STYLE
+                theme::SELECTED
             } else {
                 Style::default()
             }));

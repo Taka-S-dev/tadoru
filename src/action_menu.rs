@@ -4,23 +4,18 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent,
 use nucleo::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo::{Config, Matcher, Utf32Str};
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Clear, List, ListItem, Paragraph, Wrap};
+use ratatui::widgets::{List, ListItem, Paragraph, Wrap};
 use unicode_width::UnicodeWidthStr;
 
 use crate::actions::{self, Action, RunMode, Then};
+use crate::ui::panel::{float, open_panel};
+use crate::ui::text::tail;
+use crate::ui::theme;
 
 /// Joins a key to what it runs, as in `f → Open in file manager`.
 pub(crate) const ARROW: &str = " → ";
-/// The key is what gets pressed, so it is the bright part of a row, and the
-/// arrow only joins it to the name.
-pub(crate) const KEY_STYLE: Style = Style::new().fg(Color::Indexed(110));
-pub(crate) const ARROW_STYLE: Style = Style::new().fg(Color::Indexed(240));
-pub(crate) const SELECTED_STYLE: Style = Style::new()
-    .fg(Color::White)
-    .bg(Color::Indexed(236))
-    .add_modifier(Modifier::BOLD);
 /// The key column while the menu waits for a key: one character and the arrow.
 const KEY_WIDTH: usize = 4;
 /// The same column while filtering, where the keys need Alt: `alt+f → `.
@@ -339,8 +334,7 @@ impl Menu {
         .areas(inner);
         if tools_height > 0 {
             frame.render_widget(
-                Paragraph::new("─".repeat(tools.width as usize))
-                    .style(Style::default().fg(Color::Indexed(238))),
+                Paragraph::new("─".repeat(tools.width as usize)).style(theme::RULE),
                 Rect { height: 1, ..tools },
             );
             let line = Rect {
@@ -361,7 +355,7 @@ impl Menu {
                     Span::raw(key),
                     Span::raw(self.tools[0].name().to_string()),
                 ]))
-                .style(Style::default().fg(Color::DarkGray)),
+                .style(theme::MUTED),
                 line,
             );
             self.mouse_tools = line;
@@ -371,7 +365,7 @@ impl Menu {
                 &self.target.display().to_string(),
                 target.width as usize,
             ))
-            .style(Style::default().fg(Color::Cyan)),
+            .style(theme::TARGET),
             target,
         );
         if self.filtering {
@@ -386,10 +380,7 @@ impl Menu {
             // Say which keys the list is listening for. Without this the rows
             // look like plain labels and the letters beside them like noise.
             const WAITING: &str = "Press a key to run.";
-            frame.render_widget(
-                Paragraph::new(WAITING).style(Style::default().fg(Color::DarkGray)),
-                prompt,
-            );
+            frame.render_widget(Paragraph::new(WAITING).style(theme::MUTED), prompt);
             // The picker underneath put the cursor in its own prompt, where
             // typing no longer goes while the menu is open.
             if prompt.width > 0 && prompt.height > 0 {
@@ -402,14 +393,14 @@ impl Menu {
         if let Some(error) = &self.error {
             frame.render_widget(
                 Paragraph::new(error.as_str())
-                    .style(Style::default().fg(Color::Red))
+                    .style(theme::ERROR)
                     .wrap(Wrap { trim: false }),
                 warning,
             );
         } else if let Some(hint) = self.hint {
             frame.render_widget(
                 Paragraph::new(hint)
-                    .style(Style::default().fg(Color::DarkGray))
+                    .style(theme::MUTED)
                     .wrap(Wrap { trim: false }),
                 warning,
             );
@@ -459,13 +450,13 @@ impl Menu {
                 };
                 let line = Line::from(vec![
                     Span::raw(if row == self.selected { "▌ " } else { "  " }),
-                    Span::styled(key, KEY_STYLE),
-                    Span::styled(arrow, ARROW_STYLE),
+                    Span::styled(key, theme::KEY),
+                    Span::styled(arrow, theme::ARROW),
                     Span::raw(action.name().to_string()),
-                    Span::styled(suffix, Style::default().fg(Color::DarkGray)),
+                    Span::styled(suffix, theme::MUTED),
                 ]);
                 let style = if row == self.selected {
-                    SELECTED_STYLE
+                    theme::SELECTED
                 } else {
                     Style::default()
                 };
@@ -474,61 +465,6 @@ impl Menu {
             .collect();
         frame.render_widget(List::new(items), rows);
     }
-}
-
-/// Where a panel of this size floats: the bottom right of `area`, inside the
-/// picker's own border. A screen too small to float in gives it the whole area.
-pub(crate) fn float(area: Rect, width: u16, height: u16) -> Rect {
-    if area.width < width + 4 || area.height < height + 2 {
-        return area;
-    }
-    Rect {
-        x: area.right() - width - 2,
-        y: area.bottom() - height - 1,
-        width,
-        height,
-    }
-}
-
-/// Clears `area`, draws the frame every floating panel shares and returns the
-/// space inside it. The picker is still drawn underneath, and the border has a
-/// colour of its own so the panel is not taken for part of it.
-pub(crate) fn open_panel(
-    area: Rect,
-    frame: &mut ratatui::Frame,
-    title: &'static str,
-    footer: &'static str,
-) -> Rect {
-    frame.render_widget(Clear, area);
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(Color::Indexed(109)))
-        .title(title)
-        .title_bottom(Line::from(footer).centered());
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    inner
-}
-
-/// The end of `text` that fits in `width` columns, led by an ellipsis when
-/// something was cut. The name at the end of a path is the part that says
-/// which item the actions run on, so that is the end that is kept.
-fn tail(text: &str, width: usize) -> String {
-    if text.width() <= width {
-        return text.to_string();
-    }
-    let mut kept = String::new();
-    let mut used = 1;
-    for ch in text.chars().rev() {
-        let w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
-        if used + w > width {
-            break;
-        }
-        used += w;
-        kept.insert(0, ch);
-    }
-    format!("…{kept}")
 }
 
 #[cfg(test)]
@@ -585,14 +521,6 @@ mod tests {
         // Without room to float it takes the whole area, as a small terminal needs.
         let small = Rect::new(0, 0, 40, 9);
         assert_eq!(menu.panel(small), small);
-    }
-
-    #[test]
-    fn a_long_target_keeps_its_name_in_sight() {
-        assert_eq!(tail("short", 10), "short");
-        assert_eq!(tail(r"C:\work\project\report.xlsx", 12), "…report.xlsx");
-        // Wide characters are counted by the columns they take.
-        assert_eq!(tail("資料/日本語.txt", 11), "…日本語.txt");
     }
 
     fn menu_of(items: Vec<Action>) -> Menu {
