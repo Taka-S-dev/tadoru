@@ -504,3 +504,35 @@ impl Picker {
         self.hits.rows = ListArea::new(rows_area, first, count);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matched_letters_are_shared_out_among_the_rows_of_a_path() {
+        let sep = std::path::MAIN_SEPARATOR;
+        let root = PathBuf::from("r");
+        let src = root.join("src");
+        let ui = src.join("ui");
+        let gauge = ui.join("gauge.rs");
+        let mut marks = HashMap::new();
+        // The s of src at 0, the u of ui at 4, and g and a at 7 and 8.
+        let display = format!("src{sep}ui{sep}gauge.rs");
+        spread_marks(&gauge, &display, &[0, 4, 7, 8], &mut marks);
+        assert_eq!(marks[&src], [0]);
+        assert_eq!(marks[&ui], [0]);
+        assert_eq!(marks[&gauge], [0, 1]);
+
+        // A worse match passing through a folder does not repaint it, and a
+        // folder with none of the letters gets no entry.
+        let x = ui.join("x");
+        spread_marks(&x, &format!("src{sep}ui{sep}x"), &[1, 7], &mut marks);
+        assert_eq!(marks[&src], [0]);
+        assert_eq!(marks[&x], [0]);
+        // A folder's own match wins over one passing through it.
+        spread_marks(&ui, &format!("src{sep}ui"), &[5], &mut marks);
+        assert_eq!(marks[&ui], [1]);
+        assert!(!marks.contains_key(&root));
+    }
+}

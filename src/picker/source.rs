@@ -275,6 +275,9 @@ impl Drop for Source {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+    use std::time::Duration;
+
     use super::*;
 
     #[test]
@@ -359,5 +362,113 @@ mod tests {
             assert!(!source.scanning());
             assert_eq!(source.matcher.snapshot().item_count(), 0);
         }
+    }
+
+    /// What a scanned list costs to keep. Every mode visited keeps its own,
+    /// so the total is what the reader sees in the task manager.
+    #[test]
+    #[ignore = "local memory measurement; set TADORU_BENCH_ROOT and run in release mode"]
+    fn benchmark_memory() {
+        let root = std::env::var_os("TADORU_BENCH_ROOT")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| std::env::current_dir().unwrap());
+        let config = Config::default();
+        let working_set = || -> f64 {
+            let output = std::process::Command::new("powershell")
+                .args([
+                    "-NoProfile",
+                    "-Command",
+                    &format!("(Get-Process -Id {}).WorkingSet64", std::process::id()),
+                ])
+                .output()
+                .expect("powershell");
+            String::from_utf8_lossy(&output.stdout)
+                .trim()
+                .parse::<f64>()
+                .unwrap_or(0.0)
+                / 1024.0
+                / 1024.0
+        };
+        eprintln!("baseline_mib={:.1}", working_set());
+
+        let ready = |mode: Mode| {
+            // Sample while the walk runs, so the peak shows as well as the
+            // resting size. The sort keys the walk builds live only until the
+            // order is handed over, and would not show in a later reading.
+            let peak = Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let stop = Arc::new(AtomicBool::new(false));
+            let sampler = {
+                let stop = stop.clone();
+                let peak = peak.clone();
+                std::thread::spawn(move || {
+                    while !stop.load(Ordering::Relaxed) {
+                        let output = std::process::Command::new("powershell")
+                            .args([
+                                "-NoProfile",
+                                "-Command",
+                                &format!("(Get-Process -Id {}).WorkingSet64", std::process::id()),
+                            ])
+                            .output()
+                            .expect("powershell");
+                        let now: u64 = String::from_utf8_lossy(&output.stdout)
+                            .trim()
+                            .parse()
+                            .unwrap_or(0);
+                        peak.fetch_max(now, Ordering::Relaxed);
+                        std::thread::sleep(Duration::from_millis(15));
+                    }
+                })
+            };
+            let mut source = Source::start(mode, &root, &config, config.scan_limit);
+            source.finish_scan();
+            while source.matcher.tick(TICK_MS).running {}
+            source.refresh_browse_order();
+            let count = source.matcher.snapshot().item_count();
+            stop.store(true, Ordering::Relaxed);
+            let _ = sampler.join();
+            eprintln!(
+                "after_{}_items={count} mib={:.1} peak_mib={:.1}",
+                mode.label(),
+                working_set(),
+                peak.load(Ordering::Relaxed) as f64 / 1024.0 / 1024.0
+            );
+            source
+        };
+        let dirs = ready(Mode::Dirs);
+        let files = ready(Mode::Files);
+        eprintln!("both_alive_mib={:.1}", working_set());
+
+        // What the paths themselves weigh, against what the process holds.
+        let snapshot = files.matcher.snapshot();
+        let mut display = 0usize;
+        let mut path = 0usize;
+        let mut column = 0usize;
+        let mut ascii = 0usize;
+        for i in 0..snapshot.item_count() {
+            let Some(item) = snapshot.get_item(i) else {
+                continue;
+            };
+            display += item.data.display.len();
+            if item.data.exact_path_kept() {
+                path += 1;
+            }
+            let text = item.matcher_columns[0].slice(..);
+            column += match text {
+                nucleo::Utf32Str::Ascii(bytes) => {
+                    ascii += 1;
+                    bytes.len()
+                }
+                nucleo::Utf32Str::Unicode(chars) => chars.len() * 4,
+            };
+        }
+        let mib = |bytes: usize| bytes as f64 / 1024.0 / 1024.0;
+        eprintln!(
+            "files display={:.1} match_column={:.1} MiB, ascii_rows={ascii} exact_paths_kept={path}",
+            mib(display),
+            mib(column)
+        );
+        drop(dirs);
+        drop(files);
+        eprintln!("after_drop_mib={:.1}", working_set());
     }
 }

@@ -1,0 +1,283 @@
+//! The lists of recent places and favorites, and naming a favorite.
+
+use super::*;
+
+#[test]
+fn ctrl_n_names_the_selected_folder_s_favorite_from_the_screen() {
+    let root = crate::testing::temp_dir().join(format!("tadoru-name-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("work")).unwrap();
+    let config = root.join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    // The picker reads and writes favorites through the configuration
+    // folder, pointed at this test's own for as long as the guard lives.
+    let _config = crate::testing::config_dir(&config);
+    let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+    let ctrl = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
+    let mut picker = test_picker(root.clone(), Mode::Browse);
+    picker.browser().reveal(&root.join("work"));
+    assert_eq!(picker.browser().target(), root.join("work"));
+
+    picker.handle_key(ctrl('n'));
+    assert!(picker.naming.is_some());
+    for c in "wo rk".chars() {
+        picker.handle_key(key(KeyCode::Char(c)));
+    }
+    picker.handle_key(key(KeyCode::Enter));
+    assert!(picker.naming.is_none());
+    let file = crate::favorites::path().unwrap();
+    let named = crate::favorites::find(&file, "work")
+        .unwrap()
+        .expect("named");
+    assert_eq!(named.path, root.join("work"));
+    assert!(picker.pinned.contains(&root.join("work")));
+    assert!(picker.notice.text().unwrap().ends_with("is now :work"));
+
+    // Opens on the name it has; Esc changes nothing, an empty name clears it.
+    picker.handle_key(ctrl('n'));
+    assert_eq!(picker.naming.as_ref().unwrap().1, "work");
+    picker.handle_key(key(KeyCode::Esc));
+    assert!(crate::favorites::find(&file, "work").unwrap().is_some());
+    picker.handle_key(ctrl('n'));
+    for _ in 0..4 {
+        picker.handle_key(key(KeyCode::Backspace));
+    }
+    picker.handle_key(key(KeyCode::Enter));
+    assert!(crate::favorites::find(&file, "work").unwrap().is_none());
+    assert!(picker.pinned.contains(&root.join("work")), "still pinned");
+    drop(_config);
+    drop(picker);
+    crate::testing::remove_tree(&root);
+}
+
+#[test]
+fn a_double_click_on_a_place_goes_there_as_right_does() {
+    let root = crate::testing::temp_dir().join(format!("tadoru-dblclick-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("notes")).unwrap();
+    let config = root.join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    let _config = crate::testing::config_dir(&config);
+    let file = crate::favorites::path().unwrap();
+    crate::favorites::pin(&file, &root.join("notes"), Some(true), Some("notes")).unwrap();
+    let mut picker = test_picker(root.clone(), Mode::Dirs);
+    picker.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
+    let source = picker.source_for(Mode::Favorites);
+    source.finish_scan();
+    while source.matcher.tick(TICK_MS).running {}
+    source.clamp_selection();
+    // Where the rows were last drawn.
+    picker.hits.places = ListArea::new(Rect::new(10, 10, 50, 4), 0, 1);
+    let click = |picker: &mut Picker| {
+        picker.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 12,
+            row: 10,
+            modifiers: KeyModifiers::NONE,
+        });
+    };
+
+    // One click selects and keeps the list open; the second, on the
+    // same row, takes the search to the place and closes it.
+    click(&mut picker);
+    assert_eq!(picker.places, Some(Mode::Favorites));
+    assert_eq!(picker.selected_path(), Some(root.join("notes")));
+    click(&mut picker);
+    assert_eq!(picker.places, None);
+    assert_eq!(picker.mode, Mode::Dirs);
+    assert_eq!(picker.root, root.join("notes"));
+    drop(_config);
+    drop(picker);
+    crate::testing::remove_tree(&root);
+}
+
+#[test]
+fn the_favorites_list_opens_over_the_screen_and_enter_or_right_take_a_place() {
+    let root = crate::testing::temp_dir().join(format!("tadoru-places-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("work/inner")).unwrap();
+    std::fs::create_dir_all(root.join("notes")).unwrap();
+    let config = root.join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    let _config = crate::testing::config_dir(&config);
+    let file = crate::favorites::path().unwrap();
+    crate::favorites::pin(&file, &root.join("work"), Some(true), Some("work")).unwrap();
+    crate::favorites::pin(&file, &root.join("notes"), Some(true), Some("notes")).unwrap();
+    let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+    let ctrl = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
+    let settle = |picker: &mut Picker| {
+        let source = picker.source_for(Mode::Favorites);
+        source.finish_scan();
+        while source.matcher.tick(TICK_MS).running {}
+        source.clamp_selection();
+    };
+
+    // Over a search, the list takes the typing, and Enter chooses the
+    // place while the search under it keeps what it had.
+    let mut picker = test_picker(root.clone(), Mode::Dirs);
+    picker.set_query("inn");
+    picker.handle_key(ctrl('s'));
+    assert_eq!(picker.places, Some(Mode::Favorites));
+    for c in "not".chars() {
+        picker.handle_key(key(KeyCode::Char(c)));
+    }
+    settle(&mut picker);
+    assert_eq!(picker.places_query, "not");
+    assert_eq!(picker.query, "inn", "the search's own filter is untouched");
+    assert_eq!(picker.selected_path(), Some(root.join("notes")));
+    assert!(matches!(
+        picker.handle_key(key(KeyCode::Enter)),
+        Outcome::Accept
+    ));
+
+    // Esc clears what was typed first, then closes the list.
+    picker.handle_key(key(KeyCode::Esc));
+    assert_eq!(picker.places_query, "");
+    assert!(picker.places.is_some());
+    picker.handle_key(key(KeyCode::Esc));
+    assert!(picker.places.is_none());
+    assert_eq!(picker.mode, Mode::Dirs);
+
+    // Right takes the search to the place: it starts there, with the
+    // filter cleared, and Ctrl-Left brings both back.
+    picker.handle_key(ctrl('s'));
+    for c in "work".chars() {
+        picker.handle_key(key(KeyCode::Char(c)));
+    }
+    settle(&mut picker);
+    picker.handle_key(key(KeyCode::Right));
+    assert!(picker.places.is_none());
+    assert_eq!(picker.mode, Mode::Dirs);
+    assert_eq!(picker.root, root.join("work"));
+    assert_eq!(picker.query, "");
+    picker.handle_key(ctrl_left());
+    assert_eq!(picker.root, root);
+    assert_eq!(picker.query, "inn");
+
+    // Over browse, Right shows the place in its folder, selected.
+    picker.handle_key(key(KeyCode::Tab));
+    assert_eq!(picker.mode, Mode::Browse);
+    picker.handle_key(ctrl('s'));
+    for c in "work".chars() {
+        picker.handle_key(key(KeyCode::Char(c)));
+    }
+    settle(&mut picker);
+    picker.handle_key(key(KeyCode::Right));
+    assert_eq!(picker.browser().cwd, root);
+    assert_eq!(picker.browser().target(), root.join("work"));
+
+    // The tab bar has no tab for the lists.
+    assert_eq!(
+        tabs(),
+        [
+            (Mode::Dirs, false),
+            (Mode::Files, false),
+            (Mode::Browse, false),
+            (Mode::Browse, true)
+        ]
+    );
+    drop(_config);
+    drop(picker);
+    crate::testing::remove_tree(&root);
+}
+
+#[test]
+fn the_lists_of_places_open_from_buttons_after_the_tabs() {
+    use ratatui::backend::TestBackend;
+    let root = crate::testing::temp_dir().join(format!("tadoru-buttons-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("config")).unwrap();
+    let _config = crate::testing::config_dir(&root.join("config"));
+    let top_row = |picker: &mut Picker, width: u16| {
+        let mut terminal = Terminal::new(TestBackend::new(width, 12)).unwrap();
+        terminal
+            .draw(|frame| picker.render(frame.area(), frame))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..width)
+            .map(|x| buffer[(x, 0)].symbol().to_string())
+            .collect::<Vec<_>>()
+    };
+    let find = |cells: &[String], text: &str| -> Option<u16> {
+        let len = text.chars().count();
+        (0..=cells.len() - len)
+            .find(|&x| cells[x..x + len].concat() == text)
+            .map(|x| x as u16)
+    };
+    let click = |picker: &mut Picker, column: u16| {
+        picker.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        });
+    };
+
+    // Outside the brackets, each with its icon.
+    let mut picker = test_picker(root.clone(), Mode::Dirs);
+    let row = top_row(&mut picker, 100);
+    let favorites = find(&row, "[browse|tree]  ★ favorites  ◷ recent ").unwrap() + 15;
+    let recent = find(&row, "◷ recent").unwrap();
+
+    // A click opens the list, the other button swaps, and the same
+    // button closes it, as the keys do. The screen under it stays.
+    click(&mut picker, favorites);
+    assert_eq!(picker.places, Some(Mode::Favorites));
+    assert_eq!(picker.mode, Mode::Dirs);
+    click(&mut picker, recent + 5);
+    assert_eq!(picker.places, Some(Mode::Recent));
+    click(&mut picker, recent);
+    assert_eq!(picker.places, None);
+
+    // A screen too narrow for the buttons keeps the tabs and drops them,
+    // and a click where they would have been does nothing.
+    let mut picker = test_picker(root.clone(), Mode::Browse);
+    let row = top_row(&mut picker, 40);
+    assert!(find(&row, "[dirs|files]  [browse|tree]").is_some());
+    assert!(find(&row, "favorites").is_none(), "{}", row.concat());
+    click(&mut picker, 33);
+    assert_eq!(picker.places, None);
+    drop(_config);
+    crate::testing::remove_tree(&root);
+}
+
+#[test]
+fn history_errors_are_visible_on_entry_and_mode_switch_but_empty_history_is_distinct() {
+    use ratatui::backend::TestBackend;
+    for via_tab in [false, true] {
+        for error in [
+            Some("cannot run zoxide: missing"),
+            Some("zoxide query failed: fixture error"),
+            None,
+        ] {
+            let root = std::env::temp_dir().join("tadoru-nonexistent-history-test-root");
+            let mut picker = test_picker(root.clone(), Mode::Browse);
+            picker.sources[mode_index(Mode::Recent)] = Some(Source::ended(Mode::Recent, error));
+            if via_tab {
+                picker.mode = Mode::Files;
+            }
+            picker.places = Some(Mode::Recent);
+            let mut terminal = Terminal::new(TestBackend::new(100, 16)).unwrap();
+            terminal
+                .draw(|frame| picker.render(frame.area(), frame))
+                .unwrap();
+            let text: String = terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect();
+            if let Some(error) = error {
+                assert!(text.contains(error), "{text}");
+                assert!(text.contains("F5: retry"));
+                assert!(!text.contains("No history yet"));
+            } else {
+                assert!(text.contains("No history yet"));
+            }
+            // Esc closes the list and leaves the screen under it alone.
+            picker.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+            assert!(picker.places.is_none());
+            assert_eq!(
+                picker.mode,
+                if via_tab { Mode::Files } else { Mode::Browse }
+            );
+        }
+    }
+}

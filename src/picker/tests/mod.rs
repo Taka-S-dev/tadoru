@@ -1,0 +1,40 @@
+//! The picker driven as a whole: keys and clicks in, what is on screen out.
+
+mod bench;
+mod drawing;
+mod keys;
+mod mouse;
+mod places;
+mod screens;
+mod search;
+mod tree;
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::Terminal;
+use ratatui::layout::Rect;
+
+use super::header::tabs;
+use super::input::ERASE_PAUSE;
+use super::mouse::ListArea;
+use super::notice::Tone;
+use super::render::list_dir;
+use super::source::{Source, TICK_MS};
+use super::{
+    Nav, Outcome, Picker, browse_reveal, first_search, mode_index, next_search, opening_screen,
+};
+use crate::Mode;
+use crate::browse::Browser;
+use crate::config::Config;
+use crate::scan::Entry;
+use crate::ui::theme;
+
+fn test_picker(root: PathBuf, mode: Mode) -> Picker {
+    Picker::new(root, mode, Config::default())
+}
+
+fn ctrl_left() -> KeyEvent {
+    KeyEvent::new(KeyCode::Left, KeyModifiers::CONTROL)
+}

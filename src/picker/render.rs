@@ -740,3 +740,256 @@ impl Picker {
         self.record_paths(inner, paths);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::style::Color;
+
+    #[test]
+    fn favorite_marker_stays_yellow_and_preserves_matches_without_nerd_icons() {
+        use ratatui::buffer::Buffer;
+        use ratatui::widgets::Widget;
+        for icons in [false, true] {
+            for current in [false, true] {
+                let area = Rect::new(0, 0, 24, 1);
+                let mut buffer = Buffer::empty(area);
+                let marks = RowMarks {
+                    icons,
+                    favorite: true,
+                    inside: false,
+                };
+                let item = browse_row("日本語", true, current, false, &[1], 24, marks);
+                List::new(vec![item]).render(area, &mut buffer);
+                assert_eq!(buffer[(2, 0)].symbol(), "★");
+                assert_eq!(buffer[(2, 0)].fg, Color::Indexed(220));
+                let name_x = 2 + "★ ".width() as u16;
+                assert_eq!(buffer[(name_x, 0)].symbol(), "日");
+                assert_eq!(buffer[(name_x + 2, 0)].symbol(), "本");
+                assert_eq!(buffer[(name_x + 2, 0)].fg, theme::MATCH.fg.unwrap());
+                if current {
+                    assert_eq!(buffer[(2, 0)].bg, theme::CURRENT.bg.unwrap());
+                }
+                for width in 2..12 {
+                    let mut buffer = Buffer::empty(area);
+                    List::new(vec![browse_row(
+                        "日本語の名前",
+                        true,
+                        current,
+                        false,
+                        &[],
+                        width,
+                        marks,
+                    )])
+                    .render(area, &mut buffer);
+                    for x in width as u16..area.width {
+                        assert_eq!(buffer[(x, 0)].symbol(), " ");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_directory_being_listed_gets_the_open_folder_icon() {
+        let marks = |inside| RowMarks {
+            icons: true,
+            favorite: false,
+            inside,
+        };
+        // The folder the middle column is listing is the one actually open.
+        assert_eq!(marks(true).prefix("work", true), icons::OPEN_FOLDER);
+        // Everything else, selected or not, is just a folder named in a list.
+        assert_ne!(marks(false).prefix("work", true), icons::OPEN_FOLDER);
+        // Files are unaffected, and a pin still wins over both.
+        assert_ne!(marks(true).prefix("notes.txt", false), icons::OPEN_FOLDER);
+        assert_eq!(
+            RowMarks {
+                icons: true,
+                favorite: true,
+                inside: true,
+            }
+            .prefix("work", true),
+            "★ "
+        );
+    }
+
+    #[test]
+    fn only_the_focused_column_carries_the_selection_background() {
+        let marks = RowMarks {
+            icons: false,
+            favorite: false,
+            inside: false,
+        };
+        use ratatui::buffer::Buffer;
+        use ratatui::widgets::Widget;
+
+        // (background of the name cell, pointer glyph) as actually drawn.
+        let drawn = |current: bool, side: bool| {
+            let area = Rect::new(0, 0, 20, 1);
+            let mut buffer = Buffer::empty(area);
+            let item = browse_row("work", true, current, side, &[], 20, marks);
+            List::new(vec![item]).render(area, &mut buffer);
+            (
+                buffer[(4, 0)].bg,
+                buffer[(0, 0)].symbol().to_string(),
+                buffer[(4, 0)].fg,
+            )
+        };
+
+        // The middle column owns the cursor: a background and the pointer bar.
+        let (bg, pointer, _) = drawn(true, false);
+        assert_eq!(bg, Color::Indexed(236));
+        assert_eq!(pointer, "▌");
+
+        // A side column marks the same directory without either, so the two
+        // highlighted rows on screen cannot be mistaken for each other.
+        let (bg, pointer, fg) = drawn(true, true);
+        assert_eq!(bg, Color::Reset);
+        assert_eq!(pointer, " ");
+        assert_eq!(fg, theme::HERE.fg.unwrap());
+
+        // An ordinary side row stays muted.
+        let (bg, _, fg) = drawn(false, true);
+        assert_eq!(bg, Color::Reset);
+        assert_eq!(fg, theme::SIDE_DIR.fg.unwrap());
+    }
+
+    #[test]
+    fn a_notice_is_told_apart_from_the_permanent_key_hints() {
+        const HINTS: &str = " Tab: browse  Enter: cd ";
+        let style_of = |line: &Line<'static>| line.spans[0].style;
+
+        // With nothing to say the bar is furniture, drawn like the border.
+        let idle = footer_line(&Notice::default(), HINTS);
+        assert_eq!(style_of(&idle), theme::BORDER);
+        assert_eq!(idle.spans[0].content, HINTS);
+
+        // A confirmation has to stand out from that furniture, or it reads as
+        // more of it and goes unnoticed.
+        let mut notice = Notice::default();
+        notice.flash("Opened: report.xlsx".into());
+        let done = footer_line(&notice, HINTS);
+        assert_eq!(style_of(&done), theme::NOTICE);
+        assert_ne!(style_of(&done), theme::BORDER);
+
+        // A failure is marked apart from a confirmation again.
+        notice.problem("Cannot open x: denied".into());
+        assert_eq!(style_of(&footer_line(&notice, HINTS)), theme::NOTICE_BAD);
+    }
+
+    #[test]
+    fn icon_color_survives_selection_without_changing_filename_or_background() {
+        use ratatui::buffer::Buffer;
+        use ratatui::widgets::Widget;
+
+        for current in [false, true] {
+            let area = Rect::new(0, 0, 24, 1);
+            let mut buffer = Buffer::empty(area);
+            let item = browse_row(
+                "表.xlsx",
+                false,
+                current,
+                false,
+                &[0],
+                24,
+                RowMarks {
+                    icons: true,
+                    favorite: false,
+                    inside: false,
+                },
+            );
+            List::new(vec![item]).render(area, &mut buffer);
+            let icon = &buffer[(2, 0)];
+            assert_eq!(icon.fg, Color::Indexed(71));
+            let filename_x = 2 + icons::prefix("表.xlsx", false, true).width() as u16;
+            assert_eq!(buffer[(filename_x, 0)].fg, theme::MATCH.fg.unwrap());
+            assert_eq!(
+                buffer[(filename_x + 2, 0)].fg,
+                if current {
+                    theme::CURRENT.fg.unwrap()
+                } else {
+                    Color::Reset
+                }
+            );
+            if current {
+                assert_eq!(icon.bg, theme::CURRENT.bg.unwrap());
+            }
+        }
+    }
+
+    #[test]
+    fn browse_icons_preserve_highlights_and_fit_narrow_columns() {
+        use ratatui::buffer::Buffer;
+        use ratatui::widgets::Widget;
+
+        for enabled in [false, true] {
+            let area = Rect::new(0, 0, 24, 1);
+            let mut buffer = Buffer::empty(area);
+            let item = browse_row(
+                "日本.rs",
+                false,
+                false,
+                false,
+                &[1],
+                24,
+                RowMarks {
+                    icons: enabled,
+                    favorite: false,
+                    inside: false,
+                },
+            );
+            List::new(vec![item]).render(area, &mut buffer);
+            let offset = if enabled {
+                icons::prefix("日本.rs", false, true).width()
+            } else {
+                0
+            };
+            assert_eq!(buffer[(2 + offset as u16, 0)].symbol(), "日");
+            let matched = &buffer[(4 + offset as u16, 0)];
+            assert_eq!(matched.symbol(), "本");
+            assert_eq!(matched.fg, theme::MATCH.fg.unwrap());
+        }
+
+        for width in 2..12 {
+            let area = Rect::new(0, 0, 20, 1);
+            let mut buffer = Buffer::empty(area);
+            let item = browse_row(
+                "日本語の名前.rs",
+                false,
+                false,
+                false,
+                &[],
+                width,
+                RowMarks {
+                    icons: true,
+                    favorite: false,
+                    inside: false,
+                },
+            );
+            List::new(vec![item]).render(area, &mut buffer);
+            for x in width as u16..area.width {
+                assert_eq!(buffer[(x, 0)].symbol(), " ", "overflow at width {width}");
+            }
+        }
+    }
+
+    #[test]
+    fn list_dir_puts_directories_first() {
+        let tmp = std::env::temp_dir().join(format!("tadoru-preview-{}", std::process::id()));
+        std::fs::create_dir_all(tmp.join("zeta")).unwrap();
+        std::fs::write(tmp.join("Alpha.txt"), "").unwrap();
+        std::fs::write(tmp.join("beta.txt"), "").unwrap();
+        let names = list_dir(&tmp);
+        std::fs::remove_dir_all(&tmp).unwrap();
+        let sep = std::path::MAIN_SEPARATOR;
+        assert_eq!(
+            names,
+            vec![
+                format!("zeta{sep}"),
+                "Alpha.txt".to_string(),
+                "beta.txt".to_string()
+            ]
+        );
+    }
+}

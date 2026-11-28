@@ -229,3 +229,52 @@ pub(super) fn mode_tabs(shown: Tab, open: Option<Mode>, width: u16) -> Vec<Span<
     header.push(Span::styled(" ", theme::HEADER));
     header
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn location_spans_bold_the_last_segment() {
+        #[cfg(windows)]
+        let (path, parent) = (r"C:\Users\example\tadoru", r"C:\Users\example");
+        #[cfg(not(windows))]
+        let (path, parent) = ("/home/example/tadoru", "/home/example");
+
+        // The pieces still read as the path, so nothing is lost by splitting it.
+        let wide = Rect::new(0, 0, 200, 1);
+        let (spans, clickable) = search_location(Path::new(path), wide);
+        let joined: String = spans.iter().map(|s| s.content.as_ref()).collect();
+        assert_eq!(joined, path);
+
+        // Every step of a path that fits can be clicked, in the search modes
+        // as well as in browse, which is how a scan moves up a level. Counted
+        // from the steps themselves rather than from the text: on Linux the
+        // root step is a lone "/", which reads like a separator but is not.
+        let steps: Vec<PathBuf> = crumb_spans(Path::new(path))
+            .into_iter()
+            .filter_map(|(_, dir)| dir)
+            .collect();
+        let targets: Vec<PathBuf> = clickable.iter().map(|(_, dir)| dir.clone()).collect();
+        assert_eq!(targets, steps);
+        let narrow = search_location(Path::new(path), Rect::new(0, 0, 4, 1)).1;
+        assert!(narrow.len() < clickable.len());
+
+        // Only the folder in view is emphasised; the trail stays quiet.
+        let bold: Vec<String> = spans
+            .iter()
+            .filter(|s| s.style.add_modifier.contains(Modifier::BOLD))
+            .map(|s| s.content.to_string())
+            .collect();
+        assert_eq!(bold, vec!["tadoru".to_string()]);
+
+        // Every step points at the directory it names, so a click can go there.
+        let targets: Vec<PathBuf> = crumb_spans(Path::new(path))
+            .into_iter()
+            .filter_map(|(_, dir)| dir)
+            .collect();
+        assert_eq!(targets.last().unwrap(), Path::new(path));
+        assert_eq!(targets[targets.len() - 2], Path::new(parent));
+        assert!(targets.first().unwrap().parent().is_none());
+    }
+}
