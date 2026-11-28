@@ -17,13 +17,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use crossterm::event::{
-    self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind,
-};
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use nucleo::{Config as MatchConfig, Matcher};
-use ratatui::layout::Rect;
 
 use self::header::Tab;
+use self::mouse::{Clicks, Hits};
 use self::notice::Notice;
 use self::source::Source;
 use self::terminal::{ActionScreen, TerminalGuard, wait_for_return};
@@ -114,8 +112,6 @@ struct Picker {
     preview: Option<(PathBuf, Vec<String>)>,
     /// Drives the spinner.
     frame_count: u32,
-    /// Until when a click is treated as left over from the previous screen.
-    clicks_blocked_until: Option<std::time::Instant>,
     /// The message on the bottom border.
     notice: Notice,
     pinned: crate::favorites::Index,
@@ -129,18 +125,9 @@ struct Picker {
     /// what is typed into it. Its source is the one kept for that mode.
     places: Option<Mode>,
     places_query: String,
-    /// The rows of the list of places, for clicks and the wheel.
-    mouse_places: (Rect, usize, usize),
-    mouse_rows: (Rect, usize, usize),
-    mouse_header: Rect,
-    /// Clickable areas of the navigation buttons, empty outside browse mode.
-    mouse_nav: Vec<(Rect, Nav)>,
-    /// Clickable areas of the header path, one per step of the breadcrumb.
-    mouse_crumbs: Vec<(Rect, PathBuf)>,
-    /// Column where the mode tabs start, which the buttons push to the right.
-    mouse_modes_x: u16,
-    mouse_paths: Vec<(Rect, PathBuf)>,
-    last_click: Option<(PathBuf, u16, u16, std::time::Instant)>,
+    /// What the last frame put on screen that can be clicked.
+    hits: Hits,
+    clicks: Clicks,
     /// What follows an action run from the menu, for actions that do not
     /// say themselves. Set by --after-action and switched with Ctrl-X.
     after_action: crate::actions::Then,
@@ -206,7 +193,6 @@ pub fn run(args: PickArgs, root: PathBuf, config: Config) -> Result<Option<PathB
         highlighter: Matcher::new(MatchConfig::DEFAULT.match_paths()),
         preview: None,
         frame_count: 0,
-        clicks_blocked_until: None,
         notice,
         pinned,
         menu: None,
@@ -224,14 +210,8 @@ pub fn run(args: PickArgs, root: PathBuf, config: Config) -> Result<Option<PathB
         tree_dirs: HashMap::new(),
         places: None,
         places_query: String::new(),
-        mouse_places: (Rect::default(), 0, 0),
-        mouse_rows: (Rect::default(), 0, 0),
-        mouse_header: Rect::default(),
-        mouse_nav: Vec::new(),
-        mouse_crumbs: Vec::new(),
-        mouse_modes_x: 0,
-        mouse_paths: Vec::new(),
-        last_click: None,
+        hits: Hits::default(),
+        clicks: Clicks::default(),
         after_action: crate::actions::Then::Stay,
         after_cd: None,
         last_erase: None,
@@ -615,7 +595,7 @@ impl Picker {
                     // The menu reads its own clicks, so the guard against
                     // presses left over from the previous screen has to be
                     // applied before handing the event to it as well.
-                    if matches!(mouse.kind, MouseEventKind::Down(_)) && self.clicks_blocked() {
+                    if mouse::is_press(&mouse) && self.clicks.blocked() {
                         continue;
                     }
                     if self.config.mouse
@@ -627,7 +607,7 @@ impl Picker {
                         // The menu is about to close under the pointer, so the
                         // rest of a quick double tap must not reach whatever
                         // takes its place.
-                        self.block_clicks();
+                        self.clicks.block();
                         KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)
                     } else if self.config.mouse
                         && let Some(keys) = &mut self.keys
@@ -636,7 +616,7 @@ impl Picker {
                             continue;
                         };
                         // Closing under the pointer, as the action menu does.
-                        self.block_clicks();
+                        self.clicks.block();
                         KeyEvent::new(code, KeyModifiers::NONE)
                     } else {
                         self.handle_mouse(mouse);
@@ -756,6 +736,11 @@ impl Picker {
                 .or_else(|| (!b.at_drives()).then(|| b.cwd.clone()));
         }
         self.source().selected_entry().map(|e| e.path())
+    }
+
+    /// Opens the action menu on `target`.
+    fn open_menu(&mut self, target: PathBuf) {
+        self.menu = Some(crate::action_menu::Menu::new(target).then(self.after_action));
     }
 
     /// Says what happened to a request that hands the path to another program.

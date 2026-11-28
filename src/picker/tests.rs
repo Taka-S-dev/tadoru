@@ -15,6 +15,7 @@ use unicode_width::UnicodeWidthStr;
 
 use super::header::{crumb_spans, search_location, tabs};
 use super::input::ERASE_PAUSE;
+use super::mouse::{Clicks, Hits, ListArea};
 use super::notice::{Notice, Tone};
 use super::render::{RowMarks, browse_row, footer_line, list_dir};
 use super::source::Source;
@@ -84,7 +85,6 @@ fn test_picker(root: PathBuf, mode: Mode) -> Picker {
         highlighter: Matcher::new(MatchConfig::DEFAULT.match_paths()),
         preview: None,
         frame_count: 0,
-        clicks_blocked_until: None,
         notice: Notice::default(),
         pinned: crate::favorites::Index::default(),
         menu: None,
@@ -102,19 +102,13 @@ fn test_picker(root: PathBuf, mode: Mode) -> Picker {
         tree_dirs: HashMap::new(),
         places: None,
         places_query: String::new(),
-        mouse_places: (Rect::default(), 0, 0),
         browser_root: PathBuf::new(),
         search_mode: first_search(mode),
         unlimited: false,
         roots_back: Vec::new(),
         roots_forward: Vec::new(),
-        mouse_rows: (Rect::default(), 0, 0),
-        mouse_header: Rect::default(),
-        mouse_nav: Vec::new(),
-        mouse_crumbs: Vec::new(),
-        mouse_modes_x: 0,
-        mouse_paths: Vec::new(),
-        last_click: None,
+        hits: Hits::default(),
+        clicks: Clicks::default(),
         after_action: crate::actions::Then::Stay,
         after_cd: None,
         last_erase: None,
@@ -132,7 +126,7 @@ fn double_click_enters_directory_and_filters_its_children() {
     terminal
         .draw(|frame| picker.render(frame.area(), frame))
         .unwrap();
-    let (area, _, _) = picker.mouse_rows;
+    let area = picker.hits.rows.area;
     let click = MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: area.x,
@@ -825,7 +819,7 @@ fn a_double_click_on_a_match_leaves_the_search_as_right_does() {
     terminal
         .draw(|frame| picker.render(frame.area(), frame))
         .unwrap();
-    let (area, first, _) = picker.mouse_rows;
+    let ListArea { area, first, .. } = picker.hits.rows;
     let row = picker
         .found
         .as_ref()
@@ -957,7 +951,7 @@ fn a_double_click_on_a_place_goes_there_as_right_does() {
     while source.matcher.tick(TICK_MS).running {}
     source.clamp_selection();
     // Where the rows were last drawn.
-    picker.mouse_places = (Rect::new(10, 10, 50, 4), 0, 1);
+    picker.hits.places = ListArea::new(Rect::new(10, 10, 50, 4), 0, 1);
     let click = |picker: &mut Picker| {
         picker.handle_mouse(MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
@@ -1340,7 +1334,8 @@ fn the_path_in_the_search_header_climbs_to_its_ancestors() {
         .draw(|frame| picker.render(frame.area(), frame))
         .unwrap();
     let (area, target) = picker
-        .mouse_crumbs
+        .hits
+        .crumbs
         .iter()
         .find(|(_, dir)| dir == &root)
         .expect("the root is a step of the path")
@@ -1381,7 +1376,7 @@ fn a_click_left_over_from_the_action_menu_does_not_reach_the_list() {
     let mut picker = test_picker(root.clone(), Mode::Browse);
     picker.browser().move_selection(0);
     let start = picker.browser().cwd.clone();
-    picker.mouse_rows = (Rect::new(0, 0, 20, 5), 0, 1);
+    picker.hits.rows = ListArea::new(Rect::new(0, 0, 20, 5), 0, 1);
     let click = |x, y| MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: x,
@@ -1391,7 +1386,7 @@ fn a_click_left_over_from_the_action_menu_does_not_reach_the_list() {
 
     // Picking from the menu closes it under the pointer, so the rest of a
     // quick double tap must not land on whatever moved into that spot.
-    picker.block_clicks();
+    picker.clicks.block();
     picker.handle_mouse(click(0, 0));
     assert_eq!(picker.browser().cwd, start, "a leftover click got through");
 
@@ -1402,8 +1397,8 @@ fn a_click_left_over_from_the_action_menu_does_not_reach_the_list() {
     });
 
     // Once the moment has passed, clicks count again.
-    picker.clicks_blocked_until = Some(std::time::Instant::now());
-    assert!(!picker.clicks_blocked());
+    picker.clicks.age();
+    assert!(!picker.clicks.blocked());
     std::fs::remove_dir_all(&root).unwrap();
 }
 
@@ -1449,11 +1444,11 @@ fn the_mode_tabs_answer_clicks_from_the_border_they_moved_to() {
     terminal.draw(|frame| picker.render(area, frame)).unwrap();
 
     // The tabs sit on the top border, one row above the box contents.
-    assert_eq!(picker.mouse_header.y, area.y);
+    assert_eq!(picker.hits.header.y, area.y);
     picker.handle_mouse(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
-        column: picker.mouse_modes_x,
-        row: picker.mouse_header.y,
+        column: picker.hits.modes_x,
+        row: picker.hits.header.y,
         modifiers: KeyModifiers::NONE,
     });
     assert_eq!(picker.mode, Mode::Dirs);
@@ -1620,7 +1615,8 @@ fn clicking_a_step_of_the_header_path_jumps_to_that_ancestor() {
     // where we already are.
     let target = root.join("one");
     let (area, _) = picker
-        .mouse_crumbs
+        .hits
+        .crumbs
         .iter()
         .find(|(_, dir)| dir == &target)
         .expect("the ancestor is clickable")
@@ -1650,7 +1646,8 @@ fn header_buttons_move_back_forward_and_up_and_dim_where_they_cannot() {
     };
     let button = |picker: &Picker, nav: Nav| {
         picker
-            .mouse_nav
+            .hits
+            .nav
             .iter()
             .find(|(_, kind)| *kind == nav)
             .map(|(area, _)| *area)
@@ -1728,7 +1725,7 @@ fn search_preview_click_targets_child_without_changing_search_for_menu() {
     terminal
         .draw(|frame| picker.render_preview(Rect::new(40, 3, 35, 12), frame, Some(&root)))
         .unwrap();
-    let (area, target) = picker.mouse_paths.first().unwrap().clone();
+    let (area, target) = picker.hits.paths.first().unwrap().clone();
     assert_eq!(target, child);
     let mut click = MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Right),
@@ -2014,7 +2011,7 @@ fn mouse_uses_rendered_rows_and_ignores_blank_space_and_disabled_input() {
     terminal
         .draw(|frame| picker.render(Rect::new(2, 5, 90, 15), frame))
         .unwrap();
-    let (area, first, _) = picker.mouse_rows;
+    let ListArea { area, first, .. } = picker.hits.rows;
     assert!(first > 0);
     let mouse = |kind, column, row| MouseEvent {
         kind,
@@ -2039,7 +2036,7 @@ fn mouse_uses_rendered_rows_and_ignores_blank_space_and_disabled_input() {
     terminal
         .draw(|frame| picker.render(Rect::new(2, 5, 90, 15), frame))
         .unwrap();
-    let (area, _, _) = picker.mouse_rows;
+    let area = picker.hits.rows.area;
     picker.handle_mouse(mouse(
         MouseEventKind::Down(MouseButton::Left),
         area.x,
@@ -2047,7 +2044,8 @@ fn mouse_uses_rendered_rows_and_ignores_blank_space_and_disabled_input() {
     ));
     assert_eq!(picker.browser().selected, 0);
     let (hit, _) = picker
-        .mouse_paths
+        .hits
+        .paths
         .iter()
         .find(|(_, path)| path == &child)
         .unwrap()
@@ -2079,7 +2077,8 @@ fn mouse_uses_rendered_rows_and_ignores_blank_space_and_disabled_input() {
         .draw(|frame| picker.render(Rect::new(2, 5, 90, 15), frame))
         .unwrap();
     let (hit, _) = picker
-        .mouse_paths
+        .hits
+        .paths
         .iter()
         .find(|(_, path)| path == &sibling)
         .unwrap()
@@ -2088,10 +2087,10 @@ fn mouse_uses_rendered_rows_and_ignores_blank_space_and_disabled_input() {
     assert_eq!(picker.browser().cwd, sibling);
     // The tabs do not start at the first column: the navigation
     // buttons sit in front of them in browse mode.
-    let header = picker.mouse_header;
+    let header = picker.hits.header;
     picker.handle_mouse(mouse(
         MouseEventKind::Down(MouseButton::Left),
-        picker.mouse_modes_x,
+        picker.hits.modes_x,
         header.y,
     ));
     assert_eq!(picker.mode, Mode::Dirs);

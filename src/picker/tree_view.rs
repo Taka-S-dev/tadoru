@@ -12,6 +12,7 @@ use ratatui::widgets::{Block, BorderType, Borders, List, ListItem, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
 use super::header::mode_tabs;
+use super::mouse::ListArea;
 use super::render::{MIN_WIDTH_FOR_PREVIEW, RowMarks, SPINNER, fit_hints, footer_line};
 use super::source::Source;
 use super::{Action, Picker, TICK_MS};
@@ -368,8 +369,8 @@ impl Picker {
             Constraint::Min(0),
         ])
         .areas(inner);
-        self.mouse_header = Rect::new(list_area.x, list_area.y, list_area.width, 1);
-        self.mouse_modes_x = list_area.x + 2;
+        self.hits.header = Rect::new(list_area.x, list_area.y, list_area.width, 1);
+        self.hits.modes_x = list_area.x + 2;
         let location = self.browse_location(header_area);
         frame.render_widget(Paragraph::new(Line::from(location)), header_area);
         frame.render_widget(
@@ -493,6 +494,6 @@ impl Picker {
             })
             .collect();
         frame.render_widget(List::new(rows), rows_area);
-        self.mouse_rows = (rows_area, first, count);
+        self.hits.rows = ListArea::new(rows_area, first, count);
     }
 }

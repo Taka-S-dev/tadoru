@@ -10,6 +10,7 @@ use ratatui::widgets::{Block, BorderType, Borders, List, ListItem, Paragraph, Wr
 use unicode_width::UnicodeWidthStr;
 
 use super::header::{crumb_spans, mode_tabs, nav_buttons, search_location};
+use super::mouse::ListArea;
 use super::notice::{Notice, Tone};
 use super::{Nav, Picker, mode_index, next_search};
 use crate::browse::{self, Browser};
@@ -176,11 +177,7 @@ impl Picker {
     }
 
     pub(super) fn render_screen(&mut self, area: Rect, frame: &mut ratatui::Frame) {
-        self.mouse_rows = (Rect::default(), 0, 0);
-        self.mouse_header = Rect::default();
-        self.mouse_nav.clear();
-        self.mouse_crumbs.clear();
-        self.mouse_paths.clear();
+        self.hits.clear_screen();
         if self.in_tree() {
             self.render_tree(area, frame);
             return;
@@ -261,8 +258,8 @@ impl Picker {
         .areas(inner);
 
         // The tabs live on the top border now, so that row answers their clicks.
-        self.mouse_header = Rect::new(list_area.x, list_area.y, list_area.width, 1);
-        self.mouse_modes_x = list_area.x + 2;
+        self.hits.header = Rect::new(list_area.x, list_area.y, list_area.width, 1);
+        self.hits.modes_x = list_area.x + 2;
         let prompt = Paragraph::new(Line::from(vec![
             Span::styled("> ", theme::PROMPT),
             Span::raw(&self.query),
@@ -304,7 +301,7 @@ impl Picker {
             header_area,
             [history[0], history[1], root.parent().is_some()],
         );
-        self.mouse_nav = nav;
+        self.hits.nav = nav;
         let rest = Rect {
             x: after,
             width: header_area.width.saturating_sub(after - header_area.x),
@@ -314,7 +311,7 @@ impl Picker {
         // a step above the current one searches from there instead.
         let (spans, crumbs) = search_location(&root, rest);
         header.extend(spans);
-        self.mouse_crumbs = crumbs;
+        self.hits.crumbs = crumbs;
         frame.render_widget(Paragraph::new(Line::from(header)), header_area);
 
         if let Some(error) = &source.scan_error {
@@ -342,7 +339,7 @@ impl Picker {
         );
         let first = source.first as u32;
         let last = (first + height).min(count);
-        self.mouse_rows = (rows_area, first as usize, count as usize);
+        self.hits.rows = ListArea::new(rows_area, first as usize, count as usize);
         let pattern = snapshot.pattern().column_pattern(0);
         let mut indices = Vec::new();
         let items: Vec<ListItem> = (first..last)
@@ -400,8 +397,8 @@ impl Picker {
             self.browser().has_history(true),
             self.browser().parent_dir().is_some(),
         ];
-        self.mouse_nav.clear();
-        self.mouse_crumbs.clear();
+        self.hits.nav.clear();
+        self.hits.crumbs.clear();
 
         let mut x = area.x;
         let limit = area.right();
@@ -416,7 +413,8 @@ impl Picker {
                 },
             ));
             if enabled && x + Nav::WIDTH <= limit {
-                self.mouse_nav
+                self.hits
+                    .nav
                     .push((Rect::new(x, area.y, Nav::WIDTH, 1), *nav));
             }
             x += Nav::WIDTH;
@@ -438,8 +436,7 @@ impl Picker {
             if let Some(dir) = dir
                 && x + width <= limit
             {
-                self.mouse_crumbs
-                    .push((Rect::new(x, area.y, width, 1), dir));
+                self.hits.crumbs.push((Rect::new(x, area.y, width, 1), dir));
             }
             x += width;
             title.push(span);
@@ -490,8 +487,8 @@ impl Picker {
 
         // Built before the listing is borrowed, and drawn into the row the mode
         // tabs vacated when they moved to the border.
-        self.mouse_header = Rect::new(area.x, area.y, area.width, 1);
-        self.mouse_modes_x = area.x + 2;
+        self.hits.header = Rect::new(area.x, area.y, area.width, 1);
+        self.hits.modes_x = area.x + 2;
         let location = self.browse_location(header_area);
 
         let root = self.root.clone();
@@ -574,7 +571,7 @@ impl Picker {
                 .collect();
             if let Some(parent) = &parent_dir {
                 for (row, item) in items.iter().skip(first).take(height).enumerate() {
-                    self.mouse_paths.push((
+                    self.hits.paths.push((
                         Rect::new(
                             parent_area.x,
                             parent_area.y + row as u16,
@@ -618,7 +615,7 @@ impl Picker {
             })
             .collect();
         frame.render_widget(List::new(rows), current_area);
-        self.mouse_rows = (current_area, first, shown);
+        self.hits.rows = ListArea::new(current_area, first, shown);
         // The separator to its right is the track, for the same reason as
         // in the search list.
         if sep2.width > 0 {
@@ -641,7 +638,7 @@ impl Picker {
         {
             {
                 for (row, name) in names.iter().take(preview_area.height as usize).enumerate() {
-                    self.mouse_paths.push((
+                    self.hits.paths.push((
                         Rect::new(
                             preview_area.x,
                             preview_area.y + row as u16,
@@ -742,7 +739,7 @@ impl Picker {
             return;
         };
         for (row, name) in names.iter().take(inner.height as usize).enumerate() {
-            self.mouse_paths.push((
+            self.hits.paths.push((
                 Rect::new(inner.x, inner.y + row as u16, inner.width, 1),
                 dir.join(name),
             ));

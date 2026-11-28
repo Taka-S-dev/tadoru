@@ -41,7 +41,7 @@ impl Picker {
     }
 
     pub(super) fn handle_key(&mut self, key: KeyEvent) -> Action {
-        self.last_click = None;
+        self.clicks.forget();
         // A filter cleared with Esc was meant to be cleared, so Backspace
         // right after it goes up without the pause.
         if key.code == KeyCode::Esc {
@@ -152,7 +152,7 @@ impl Picker {
         match (key.code, ctrl) {
             (KeyCode::Char('p'), true) => {
                 let target = self.selected_path().unwrap_or_else(|| self.root.clone());
-                self.menu = Some(crate::action_menu::Menu::new(target).then(self.after_action));
+                self.open_menu(target);
                 return Action::Continue;
             }
             (KeyCode::Char('n'), true) => {

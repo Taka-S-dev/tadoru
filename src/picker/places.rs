@@ -9,6 +9,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{List, ListItem, Paragraph, Wrap};
 use unicode_width::UnicodeWidthStr;
 
+use super::mouse::ListArea;
 use super::render::RowMarks;
 use super::{Action, Picker, mode_index};
 use crate::ui::list::{highlight_line, scroll_window};
@@ -136,7 +137,7 @@ impl Picker {
             (KeyCode::Char('n'), true) => self.start_naming(),
             (KeyCode::Char('p'), true) => {
                 if let Some(target) = self.selected_path() {
-                    self.menu = Some(crate::action_menu::Menu::new(target).then(self.after_action));
+                    self.open_menu(target);
                 }
             }
             (KeyCode::Char('o'), true) => {
@@ -215,7 +216,7 @@ impl Picker {
             ])),
             info_area,
         );
-        self.mouse_places = (rows_area, 0, 0);
+        self.hits.places = ListArea::new(rows_area, 0, 0);
         if let Some(error) = &source.scan_error {
             frame.render_widget(
                 Paragraph::new(format!("{error}\nF5: retry"))
@@ -248,7 +249,7 @@ impl Picker {
         );
         let first = source.first as u32;
         let last = (first + height).min(count);
-        self.mouse_places = (rows_area, first as usize, count as usize);
+        self.hits.places = ListArea::new(rows_area, first as usize, count as usize);
         let pattern = snapshot.pattern().column_pattern(0);
         let mut indices = Vec::new();
         let items: Vec<ListItem> = (first..last)
