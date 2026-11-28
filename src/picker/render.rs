@@ -206,7 +206,7 @@ impl Picker {
         // Copied out before the source is borrowed, so the header can be laid
         // out without holding a second borrow of the picker.
         let root = self.root.clone();
-        let history = [self.has_root_history(false), self.has_root_history(true)];
+        let history = [self.roots.can_step(false), self.roots.can_step(true)];
         let source = self.sources[mode_index(mode)]
             .as_mut()
             .expect("current source");

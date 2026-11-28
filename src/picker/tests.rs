@@ -18,6 +18,7 @@ use super::input::ERASE_PAUSE;
 use super::mouse::{Clicks, Hits, ListArea};
 use super::notice::{Notice, Tone};
 use super::render::{RowMarks, browse_row, footer_line, list_dir};
+use super::roots::RootHistory;
 use super::source::Source;
 use super::tree_view::{TreeView, spread_marks};
 use super::{
@@ -96,8 +97,7 @@ fn test_picker(root: PathBuf, mode: Mode) -> Picker {
         browser_root: PathBuf::new(),
         search_mode: first_search(mode),
         unlimited: false,
-        roots_back: Vec::new(),
-        roots_forward: Vec::new(),
+        roots: RootHistory::default(),
         hits: Hits::default(),
         clicks: Clicks::default(),
         after_action: crate::actions::Then::Stay,

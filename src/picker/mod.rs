@@ -8,6 +8,7 @@ mod notice;
 mod pin;
 mod places;
 mod render;
+mod roots;
 mod source;
 mod terminal;
 mod tree_view;
@@ -22,6 +23,8 @@ use nucleo::{Config as MatchConfig, Matcher};
 use self::header::Tab;
 use self::mouse::{Clicks, Hits};
 use self::notice::Notice;
+use self::roots::{RootHistory, Visit};
+
 use self::source::Source;
 use self::terminal::{ActionScreen, TerminalGuard, wait_for_return};
 use self::tree_view::TreeView;
@@ -66,13 +69,7 @@ struct Picker {
     /// collected in full. Scans started afterwards ignore `scan_limit`.
     unlimited: bool,
     /// Where the search started before, and where it was on the way back.
-    ///
-    /// Leaving browse hands its location to the search modes, which is what
-    /// makes browsing to a folder and then searching it one gesture. Wandering
-    /// first and leaving second moved the search somewhere nobody chose, with
-    /// no way back except to browse there again.
-    roots_back: Vec<RootVisit>,
-    roots_forward: Vec<RootVisit>,
+    roots: RootHistory,
     mode: Mode,
     query: String,
     root: PathBuf,
@@ -108,15 +105,6 @@ struct Picker {
     /// filter soon after. While that is recent, Backspace does not go up.
     last_erase: Option<std::time::Instant>,
 }
-
-/// A place the search has started from, with what had been typed there.
-struct RootVisit {
-    root: PathBuf,
-    query: String,
-}
-
-/// How many steps each direction of the root history keeps, as in browse.
-const ROOT_HISTORY: usize = 100;
 
 /// The buttons drawn at the head of the header, mirroring the history keys
 /// (Ctrl or Alt with the arrows) and Left, so the same moves are reachable
@@ -159,8 +147,7 @@ pub fn run(args: PickArgs, root: PathBuf, config: Config) -> Result<Option<PathB
         root,
         config,
         unlimited: false,
-        roots_back: Vec::new(),
-        roots_forward: Vec::new(),
+        roots: RootHistory::default(),
         highlighter: Matcher::new(MatchConfig::DEFAULT.match_paths()),
         preview: None,
         frame_count: 0,
@@ -367,45 +354,28 @@ impl Picker {
         if root == self.root {
             return;
         }
-        let leaving = RootVisit {
+        self.roots.leave(Visit {
             root: std::mem::replace(&mut self.root, root),
             query: self.query.clone(),
-        };
-        if self.roots_back.len() == ROOT_HISTORY {
-            self.roots_back.remove(0);
-        }
-        self.roots_back.push(leaving);
-        // Going somewhere new ends the trail forward, as it does in browse.
-        self.roots_forward.clear();
+        });
         self.restart_scans();
     }
 
     /// Steps back or forward through the places the search has started from,
     /// bringing back what had been typed at each one.
     fn root_history(&mut self, forward: bool) -> bool {
-        let (from, to) = if forward {
-            (&mut self.roots_forward, &mut self.roots_back)
-        } else {
-            (&mut self.roots_back, &mut self.roots_forward)
+        let here = Visit {
+            root: self.root.clone(),
+            query: self.query.clone(),
         };
-        let Some(visit) = from.pop() else {
+        let Some(visit) = self.roots.step(forward, here) else {
             return false;
         };
-        to.push(RootVisit {
-            root: std::mem::replace(&mut self.root, visit.root),
-            query: std::mem::replace(&mut self.query, visit.query),
-        });
+
+        self.root = visit.root;
+        self.query = visit.query;
         self.restart_scans();
         true
-    }
-
-    fn has_root_history(&self, forward: bool) -> bool {
-        let stack = if forward {
-            &self.roots_forward
-        } else {
-            &self.roots_back
-        };
-        !stack.is_empty()
     }
 
     /// Throws away every list, since each one only covers the place it was
