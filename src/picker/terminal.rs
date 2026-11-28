@@ -58,8 +58,8 @@ pub(super) fn wait_for_return() -> Result<(), Error> {
 
 /// Owns raw mode and the alternate screen, including error cleanup.
 pub(super) struct TerminalGuard {
-    pub(super) terminal: Terminal<CrosstermBackend<io::Stderr>>,
-    pub(super) mouse: bool,
+    terminal: Terminal<CrosstermBackend<io::Stderr>>,
+    mouse: bool,
 }
 
 impl TerminalGuard {
@@ -86,7 +86,7 @@ impl TerminalGuard {
         }
     }
 
-    pub(super) fn open() -> Result<Terminal<CrosstermBackend<io::Stderr>>, Error> {
+    fn open() -> Result<Terminal<CrosstermBackend<io::Stderr>>, Error> {
         crossterm::execute!(io::stderr(), crossterm::terminal::EnterAlternateScreen)?;
         let terminal = Terminal::with_options(
             CrosstermBackend::new(io::stderr()),
@@ -114,6 +114,29 @@ impl TerminalGuard {
         self.terminal.clear()?;
         Ok(())
     }
+
+    /// Hands the terminal back to the shell's screen while `f` runs, as an
+    /// action that runs in the terminal needs, and takes it again after.
+    pub(super) fn suspended<T>(&mut self, f: impl FnOnce() -> T) -> Result<T, Error> {
+        self.leave();
+        let out = f();
+        enable_raw_mode()?;
+        self.terminal = Self::open()?;
+        if self.mouse {
+            crossterm::execute!(io::stderr(), EnableMouseCapture)?;
+        }
+        Ok(out)
+    }
+
+    /// Back to the shell's screen, with the prompt where the picker opened.
+    fn leave(&mut self) {
+        if self.mouse {
+            let _ = crossterm::execute!(io::stderr(), DisableMouseCapture);
+        }
+        let _ = crossterm::execute!(io::stderr(), crossterm::terminal::LeaveAlternateScreen);
+        let _ = disable_raw_mode();
+        let _ = io::stderr().flush();
+    }
 }
 
 impl std::ops::Deref for TerminalGuard {
@@ -131,12 +154,6 @@ impl std::ops::DerefMut for TerminalGuard {
 
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
-        if self.mouse {
-            let _ = crossterm::execute!(io::stderr(), DisableMouseCapture);
-        }
-        // Back to the shell's screen, with the prompt where the picker opened.
-        let _ = crossterm::execute!(io::stderr(), crossterm::terminal::LeaveAlternateScreen);
-        let _ = disable_raw_mode();
-        let _ = io::stderr().flush();
+        self.leave();
     }
 }

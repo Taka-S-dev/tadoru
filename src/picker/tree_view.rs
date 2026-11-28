@@ -2,20 +2,20 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, List, ListItem, Paragraph};
+use ratatui::widgets::{List, ListItem};
 use unicode_width::UnicodeWidthStr;
 
-use super::header::mode_tabs;
+use super::input::PAGE;
 use super::mouse::ListArea;
-use super::render::{MIN_WIDTH_FOR_PREVIEW, RowMarks, SPINNER, fit_hints, footer_line};
-use super::source::Source;
-use super::{Action, Picker, TICK_MS};
+use super::render::{RowMarks, draw_info, draw_prompt, with_preview};
+use super::source::{Source, TICK_MS, match_positions};
+
+use super::{Outcome, Picker};
 use crate::tree::Tree;
 use crate::ui::list::{match_spans, scroll_window};
 use crate::ui::text::fit;
@@ -190,12 +190,7 @@ impl Picker {
         }
         if self.tree_view.search.is_none() {
             self.tree_view.search_root = root.clone();
-            let limit = if self.unlimited {
-                0
-            } else {
-                self.config.scan_limit
-            };
-            self.tree_view.search = Some(Source::start(Mode::Browse, &root, &self.config, limit));
+            self.tree_view.search = Some(self.start_scan(Mode::Browse, &root));
         }
         let source = self.tree_view.search.as_mut().expect("just started");
         source.set_query(query, append);
@@ -223,15 +218,9 @@ impl Picker {
         let mut indices = Vec::new();
         let mut paths = Vec::new();
         for item in (0..take).filter_map(|n| snapshot.get_matched_item(n)) {
-            indices.clear();
-            pattern.indices(
-                item.matcher_columns[0].slice(..),
-                &mut self.highlighter,
-                &mut indices,
-            );
-            indices.sort_unstable();
-            indices.dedup();
+            match_positions(pattern, &item, &mut self.highlighter, &mut indices);
             let path = item.data.path();
+
             spread_marks(&path, &item.data.display, &indices, &mut marks);
             paths.push(path);
         }
@@ -272,13 +261,11 @@ impl Picker {
         let Some(source) = self.tree_view.search.as_mut() else {
             return false;
         };
-        let just_finished = source.collect_scan_result();
-        let busy = !source.scan_done.load(Ordering::Acquire);
-        let status = source.matcher.tick(if busy { TICK_MS } else { 0 });
-        if (status.changed || just_finished) && !self.tree_view.query.is_empty() {
+        let tick = source.tick();
+        if tick.changed && !self.tree_view.query.is_empty() {
             self.rebuild_found();
         }
-        just_finished || status.changed || status.running || busy
+        tick.redraw
     }
 
     pub(super) fn in_tree(&self) -> bool {
@@ -329,7 +316,7 @@ impl Picker {
         self.preview = None;
     }
 
-    pub(super) fn handle_tree_key(&mut self, key: KeyEvent) -> Action {
+    pub(super) fn handle_tree_key(&mut self, key: KeyEvent) -> Outcome {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let searching = self.tree_view.searching();
         if searching
@@ -355,7 +342,7 @@ impl Picker {
             } else if self.backspace_goes_up() {
                 self.tree_left();
             }
-            return Action::Continue;
+            return Outcome::Continue;
         }
         match (key.code, ctrl) {
             // In a search Left walks up the matches' folders; the root stays.
@@ -371,8 +358,8 @@ impl Picker {
             (KeyCode::Right, _) | (KeyCode::Char('l'), true) => self.tree().right(),
             (KeyCode::Up, _) | (KeyCode::Char('k'), true) => self.shown_tree().move_selection(-1),
             (KeyCode::Down, _) | (KeyCode::Char('j'), true) => self.shown_tree().move_selection(1),
-            (KeyCode::PageUp, _) => self.shown_tree().move_selection(-10),
-            (KeyCode::PageDown, _) => self.shown_tree().move_selection(10),
+            (KeyCode::PageUp, _) => self.shown_tree().move_selection(-PAGE),
+            (KeyCode::PageDown, _) => self.shown_tree().move_selection(PAGE),
             (KeyCode::Char('u'), true) => self.set_tree_query(""),
             (KeyCode::Char(c), false) if crate::keys::is_typed_text(&key) => {
                 let mut query = self.tree_view.query.clone();
@@ -381,7 +368,7 @@ impl Picker {
             }
             _ => {}
         }
-        Action::Continue
+        Outcome::Continue
     }
 
     /// Leaves the tree's search for the tree of folders, opened down to the
@@ -394,120 +381,64 @@ impl Picker {
         }
     }
 
-    /// Miller columns: parent, current directory, selected entry's contents. The
-    /// arrangement predates every terminal file manager; Finder's column view and
-    /// ranger use it too.
+    /// The row under the tree's prompt: while searching, how many matched and
+    /// how many of them are shown.
+    fn tree_search_label(&mut self) -> String {
+        let (Some(source), found) = (&self.tree_view.search, &self.tree_view.found) else {
+            return " tree ".to_string();
+        };
+        // The scan was refused, as on a network drive: the folders can still
+        // be opened one at a time.
+        if let Some(error) = source.scan_error() {
+            return format!(" Not searched: {error} Right opens folders one at a time. ");
+        }
+        let Some(found) = found else {
+            return " tree ".to_string();
+        };
+        let snapshot = source.matcher.snapshot();
+        let count = snapshot.matched_item_count();
+        let total = snapshot.item_count();
+        let shown = found.nodes().iter().filter(|node| !node.dim).count() - 1;
+        let truncated = if source.truncated() {
+            ", stopped at scan_limit"
+        } else {
+            ""
+        };
+        let scanning = source.scanning();
+        let spinner = self.spinner(scanning);
+        if (count as usize) > shown {
+            format!("{spinner} {count}/{total} matched, best {shown} shown{truncated} ")
+        } else {
+            format!("{spinner} {count}/{total} matched{truncated} ")
+        }
+    }
+
     /// Browse as a tree: the tree on the left, where the columns were, and
     /// the selected folder's contents on the right, as in a search.
     pub(super) fn render_tree(&mut self, area: Rect, frame: &mut ratatui::Frame) {
-        let show_preview = area.width >= MIN_WIDTH_FOR_PREVIEW;
-        let [list_area, preview_area] = if show_preview {
-            Layout::horizontal([Constraint::Percentage(60), Constraint::Percentage(40)]).areas(area)
-        } else {
-            [area, Rect::default()]
-        };
-        if show_preview {
+        let (list_area, preview_area) = with_preview(area);
+        if let Some(preview_area) = preview_area {
             let dir = self.shown_tree().selected_path().filter(|p| p.is_dir());
             self.render_preview(preview_area, frame, dir.as_deref());
         }
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .border_style(theme::BORDER)
-            .title(Line::from(mode_tabs(
-                (Mode::Browse, true),
-                self.places,
-                list_area.width,
-            )))
-            .title_bottom(footer_line(
-                &self.notice,
-                &fit_hints(
-                    &[
-                        &format!("Tab: {}", self.search_mode.label()),
-                        "S-Tab: browse",
-                        "^Space: keys",
-                        "Enter: cd",
-                        "Right: open",
-                        "Left: close",
-                        "Ctrl/Alt-Left/Right: history",
-                        "^P: actions",
-                        "^B: pin",
-                    ],
-                    list_area.width.saturating_sub(2) as usize,
-                ),
-            ));
-        let inner = block.inner(list_area);
-        frame.render_widget(block, list_area);
-        let [prompt_area, info_area, header_area, rows_area] = Layout::vertical([
-            Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Min(0),
-        ])
-        .areas(inner);
-        self.hits.header = Rect::new(list_area.x, list_area.y, list_area.width, 1);
-        self.hits.modes_x = list_area.x + 2;
-        let location = self.browse_location(header_area);
-        frame.render_widget(Paragraph::new(Line::from(location)), header_area);
-        frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled("> ", theme::PROMPT),
-                Span::raw(self.tree_view.query.clone()),
-            ])),
-            prompt_area,
-        );
-        if prompt_area.width > 2 {
-            let x = (2 + self.tree_view.query.width()).min(prompt_area.width as usize - 1);
-            frame.set_cursor_position((prompt_area.x + x as u16, prompt_area.y));
-        }
-        // While searching: how many matched, and how many of them are shown.
-        let label = match (&self.tree_view.search, &self.tree_view.found) {
-            // The scan was refused, as on a network drive: the folders can
-            // still be opened one at a time.
-            (Some(source), _) if source.scan_error.is_some() => format!(
-                " Not searched: {} Right opens folders one at a time. ",
-                source.scan_error.as_deref().unwrap_or_default()
-            ),
-            (Some(source), Some(found)) => {
-                let snapshot = source.matcher.snapshot();
-                let count = snapshot.matched_item_count();
-                let shown = found.nodes().iter().filter(|node| !node.dim).count() - 1;
-                let spinner = if source.scan_done.load(Ordering::Acquire) {
-                    ' '
-                } else {
-                    self.frame_count = self.frame_count.wrapping_add(1);
-                    SPINNER[(self.frame_count / 4) as usize % SPINNER.len()]
-                };
-                let truncated = if source.truncated.load(Ordering::Acquire) {
-                    ", stopped at scan_limit"
-                } else {
-                    ""
-                };
-                if (count as usize) > shown {
-                    format!(
-                        "{spinner} {count}/{} matched, best {shown} shown{truncated} ",
-                        snapshot.item_count()
-                    )
-                } else {
-                    format!(
-                        "{spinner} {count}/{} matched{truncated} ",
-                        snapshot.item_count()
-                    )
-                }
-            }
-            _ => " tree ".to_string(),
-        };
-        let label = label.as_str();
-        frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled(label, theme::INFO),
-                Span::styled(
-                    "─".repeat((info_area.width as usize).saturating_sub(label.width())),
-                    theme::BORDER,
-                ),
-            ])),
-            info_area,
-        );
+        let tab = format!("Tab: {}", self.search_mode.label());
+        let hints = [
+            &tab,
+            "S-Tab: browse",
+            "^Space: keys",
+            "Enter: cd",
+            "Right: open",
+            "Left: close",
+            "Ctrl/Alt-Left/Right: history",
+            "^P: actions",
+            "^B: pin",
+        ];
+        let [prompt_area, info_area, header_area, rows_area] =
+            self.draw_frame(frame, list_area, (Mode::Browse, true), &hints);
+        self.draw_browse_location(frame, header_area);
+        draw_prompt(frame, prompt_area, &self.tree_view.query);
+        let label = self.tree_search_label();
+        draw_info(frame, info_area, vec![Span::styled(label, theme::INFO)]);
 
         self.tree();
         self.tree_view.rows = rows_area.height as usize;

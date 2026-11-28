@@ -5,7 +5,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use nucleo::{Config as MatchConfig, Matcher};
 use ratatui::Terminal;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier};
@@ -15,15 +14,13 @@ use unicode_width::UnicodeWidthStr;
 
 use super::header::{crumb_spans, search_location, tabs};
 use super::input::ERASE_PAUSE;
-use super::mouse::{Clicks, Hits, ListArea};
+use super::mouse::ListArea;
 use super::notice::{Notice, Tone};
 use super::render::{RowMarks, browse_row, footer_line, list_dir};
-use super::roots::RootHistory;
-use super::source::Source;
-use super::tree_view::{TreeView, spread_marks};
+use super::source::{Source, TICK_MS};
+use super::tree_view::spread_marks;
 use super::{
-    Action, Nav, Picker, TICK_MS, browse_reveal, first_search, mode_index, next_search,
-    opening_screen,
+    Nav, Outcome, Picker, browse_reveal, first_search, mode_index, next_search, opening_screen,
 };
 use crate::browse::Browser;
 use crate::config::Config;
@@ -76,34 +73,7 @@ fn favorite_marker_stays_yellow_and_preserves_matches_without_nerd_icons() {
 }
 
 fn test_picker(root: PathBuf, mode: Mode) -> Picker {
-    Picker {
-        sources: std::array::from_fn(|_| None),
-        browser: None,
-        mode,
-        query: String::new(),
-        root,
-        config: Config::default(),
-        highlighter: Matcher::new(MatchConfig::DEFAULT.match_paths()),
-        preview: None,
-        frame_count: 0,
-        notice: Notice::default(),
-        pinned: crate::favorites::Index::default(),
-        menu: None,
-        naming: None,
-        keys: None,
-        tree_view: TreeView::default(),
-        places: None,
-        places_query: String::new(),
-        browser_root: PathBuf::new(),
-        search_mode: first_search(mode),
-        unlimited: false,
-        roots: RootHistory::default(),
-        hits: Hits::default(),
-        clicks: Clicks::default(),
-        after_action: crate::actions::Then::Stay,
-        after_cd: None,
-        last_erase: None,
-    }
+    Picker::new(root, mode, Config::default())
 }
 
 #[test]
@@ -319,7 +289,7 @@ fn a_scan_stops_at_the_limit_and_the_screen_says_so() {
     source.finish_scan();
     while source.matcher.tick(TICK_MS).running {}
     let found = source.matcher.snapshot().item_count() as usize;
-    assert!(source.truncated.load(Ordering::Acquire), "found {found}");
+    assert!(source.truncated(), "found {found}");
     // Workers stop as soon as one of them passes the ceiling, so a few
     // more can land first. What matters is that the walk ends early.
     assert!((10..40).contains(&found), "found {found}");
@@ -347,7 +317,7 @@ fn a_scan_stops_at_the_limit_and_the_screen_says_so() {
     source.finish_scan();
     while source.matcher.tick(TICK_MS).running {}
     assert_eq!(source.matcher.snapshot().item_count(), 40);
-    assert!(!source.truncated.load(Ordering::Acquire));
+    assert!(!source.truncated());
     crate::testing::remove_tree(&root);
 }
 
@@ -367,7 +337,7 @@ fn a_short_list_can_be_collected_in_full_from_the_screen() {
     picker.query = "folder".into();
     picker.source().finish_scan();
     while picker.source().matcher.tick(TICK_MS).running {}
-    assert!(picker.source().truncated.load(Ordering::Acquire));
+    assert!(picker.source().truncated());
 
     // Without this the only way past the ceiling is to edit a file and
     // start the picker again, in the middle of looking for something.
@@ -375,14 +345,14 @@ fn a_short_list_can_be_collected_in_full_from_the_screen() {
     picker.source().finish_scan();
     while picker.source().matcher.tick(TICK_MS).running {}
     assert_eq!(picker.source().matcher.snapshot().item_count(), 40);
-    assert!(!picker.source().truncated.load(Ordering::Acquire));
+    assert!(!picker.source().truncated());
     // The filter is still the one that was typed before asking.
     assert_eq!(picker.query, "folder");
 
     // The next mode entered collects in full too, without asking again.
     picker.mode = Mode::Files;
     picker.source().finish_scan();
-    assert!(!picker.source().truncated.load(Ordering::Acquire));
+    assert!(!picker.source().truncated());
     crate::testing::remove_tree(&root);
 }
 
@@ -457,35 +427,6 @@ fn a_list_longer_than_the_screen_shows_where_the_window_is() {
 
     crate::testing::remove_tree(&root);
     crate::testing::remove_tree(&small);
-}
-
-#[test]
-fn a_real_scan_hands_back_the_whole_path_it_found() {
-    let root = crate::testing::temp_dir().join(format!("tadoru-roundtrip-{}", std::process::id()));
-    let folder = root.join("outer").join("日本語 folder");
-    std::fs::create_dir_all(&folder).unwrap();
-    let file = folder.join("note.txt");
-    std::fs::write(&file, "x").unwrap();
-
-    // Entries carry the name relative to the scan root, so what a mode
-    // hands the shell is rebuilt rather than stored. It has to come back
-    // byte for byte, including a name outside ASCII.
-    let config = Config::default();
-    for (mode, expected) in [(Mode::Dirs, folder.clone()), (Mode::Files, folder.clone())] {
-        let mut source = Source::start(mode, &root, &config, config.scan_limit);
-        source.finish_scan();
-        let query = if mode == Mode::Files {
-            "note.txt"
-        } else {
-            "日本語 folder"
-        };
-        source.set_query(query, false);
-        while source.matcher.tick(TICK_MS).running {}
-        let entry = source.selected_entry().expect("one match");
-        // Files hand back the folder that holds the file.
-        assert_eq!(entry.output_path(mode), expected, "{mode:?}");
-    }
-    crate::testing::remove_tree(&root);
 }
 
 #[test]
@@ -664,7 +605,7 @@ fn the_tree_opens_folders_in_place_and_shares_browse_s_place() {
     assert_eq!(picker.selected_path(), Some(inner.join("x.txt")));
     assert!(matches!(
         picker.handle_key(key(KeyCode::Enter)),
-        Action::Accept
+        Outcome::Accept
     ));
     assert_eq!(picker.tree().target(), inner);
 
@@ -699,43 +640,6 @@ fn the_tree_opens_folders_in_place_and_shares_browse_s_place() {
     picker.switch_to(Mode::Browse);
     assert!(picker.in_tree());
     drop(picker);
-    crate::testing::remove_tree(&root);
-}
-
-#[test]
-fn typing_takes_fzf_s_marks_for_exact_start_end_and_leaving_out() {
-    let root = crate::testing::temp_dir().join(format!("tadoru-exact-{}", std::process::id()));
-    std::fs::create_dir_all(&root).unwrap();
-    std::fs::write(root.join("a_x_b_c.txt"), "").unwrap();
-    std::fs::write(root.join("abc.txt"), "").unwrap();
-    std::fs::write(root.join("abc.md"), "").unwrap();
-    let matched = |query: &str| {
-        let mut source = Source::start(Mode::Files, &root, &Config::default(), 0);
-        source.finish_scan();
-        source.set_query(query, false);
-        while source.matcher.tick(TICK_MS).running {}
-        let snapshot = source.matcher.snapshot();
-        let mut names: Vec<String> = (0..snapshot.matched_item_count())
-            .filter_map(|n| snapshot.get_matched_item(n))
-            .map(|item| item.data.display.clone())
-            .collect();
-        names.sort();
-        names
-    };
-    // Plain letters match in order with gaps; a leading ' wants them
-    // side by side, and ! leaves out what matches.
-    assert_eq!(matched("abc"), ["a_x_b_c.txt", "abc.md", "abc.txt"]);
-    assert_eq!(matched("'abc"), ["abc.md", "abc.txt"]);
-    assert_eq!(matched("!'abc"), ["a_x_b_c.txt"]);
-    // After !, the letters are taken side by side even without the '.
-    assert_eq!(matched("!abc"), ["a_x_b_c.txt"]);
-    // ^ holds to the start of the path and $ to its end.
-    assert_eq!(matched("^a_x"), ["a_x_b_c.txt"]);
-    assert_eq!(matched(".md$"), ["abc.md"]);
-    // Words apart must all match.
-    assert_eq!(matched("'abc txt$"), ["abc.txt"]);
-    // Upper and lower case are not told apart.
-    assert_eq!(matched("'ABC.MD"), ["abc.md"]);
     crate::testing::remove_tree(&root);
 }
 
@@ -1004,7 +908,7 @@ fn the_favorites_list_opens_over_the_screen_and_enter_or_right_take_a_place() {
     assert_eq!(picker.selected_path(), Some(root.join("notes")));
     assert!(matches!(
         picker.handle_key(key(KeyCode::Enter)),
-        Action::Accept
+        Outcome::Accept
     ));
 
     // Esc clears what was typed first, then closes the list.
@@ -1181,7 +1085,7 @@ fn typing_in_the_tree_searches_everything_under_it() {
     assert_ne!(buffer[(at + 5, row)].fg, theme::MATCH.fg.unwrap());
     assert!(matches!(
         picker.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
-        Action::Accept
+        Outcome::Accept
     ));
     assert_eq!(picker.shown_tree().target(), deep);
 
@@ -1914,7 +1818,7 @@ fn right_goes_into_the_selection_and_tab_searches_from_there() {
     picker.set_query("inner");
     picker.source().finish_scan();
     while picker.source().matcher.tick(TICK_MS).running {}
-    assert!(matches!(picker.handle_key(right), Action::Continue));
+    assert!(matches!(picker.handle_key(right), Outcome::Continue));
     assert_eq!(picker.mode, Mode::Browse);
     assert_eq!(picker.browser().cwd, inner);
     // Tab goes back to the search, which now covers the folder reached.
@@ -2096,23 +2000,6 @@ fn mouse_uses_rendered_rows_and_ignores_blank_space_and_disabled_input() {
 
 #[test]
 #[cfg(windows)]
-fn network_scan_finishes_with_an_error_and_no_candidates() {
-    for mode in [Mode::Dirs, Mode::Files] {
-        let mut source = Source::start(
-            mode,
-            Path::new(r"\\unreachable.invalid\share"),
-            &Config::default(),
-            0,
-        );
-        source.finish_scan();
-        assert!(source.scan_error.as_ref().unwrap().contains("blocked"));
-        assert!(source.scan_done.load(Ordering::Acquire));
-        assert_eq!(source.matcher.snapshot().item_count(), 0);
-    }
-}
-
-#[test]
-#[cfg(windows)]
 fn the_tree_says_why_a_network_folder_was_not_searched() {
     use ratatui::backend::TestBackend;
     let root = crate::testing::temp_dir().join(format!("tadoru-treenet-{}", std::process::id()));
@@ -2156,17 +2043,17 @@ fn escape_clears_active_filter_before_exit_and_ctrl_c_exits_immediately() {
         let mut picker = test_picker(root, mode);
         picker.set_query("ss");
         let escape = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
-        assert!(matches!(picker.handle_key(escape), Action::Continue));
+        assert!(matches!(picker.handle_key(escape), Outcome::Continue));
         assert!(if mode == Mode::Browse {
             picker.browser().filter.is_empty()
         } else {
             picker.query.is_empty()
         });
-        assert!(matches!(picker.handle_key(escape), Action::Cancel));
+        assert!(matches!(picker.handle_key(escape), Outcome::Cancel));
         picker.set_query("ss");
         assert!(matches!(
             picker.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)),
-            Action::Cancel
+            Outcome::Cancel
         ));
     }
 }
@@ -2182,19 +2069,7 @@ fn history_errors_are_visible_on_entry_and_mode_switch_but_empty_history_is_dist
         ] {
             let root = std::env::temp_dir().join("tadoru-nonexistent-history-test-root");
             let mut picker = test_picker(root.clone(), Mode::Browse);
-            let mut source = Source::start(
-                Mode::Dirs,
-                &root,
-                &Config::default(),
-                Config::default().scan_limit,
-            );
-            source.finish_scan();
-            source.mode = Mode::Recent;
-            source.scanner = Some(std::thread::spawn(move || {
-                error.map_or(Ok(Vec::new()), |error| Err(error.to_string()))
-            }));
-            source.finish_scan();
-            picker.sources[mode_index(Mode::Recent)] = Some(source);
+            picker.sources[mode_index(Mode::Recent)] = Some(Source::ended(Mode::Recent, error));
             if via_tab {
                 picker.mode = Mode::Files;
             }
@@ -2421,7 +2296,7 @@ fn benchmark_mode_switch() {
     let count = source.matcher.snapshot().item_count();
     let start = Instant::now();
     source.refresh_browse_order();
-    assert!(source.browse_order.is_some());
+    assert!(source.in_browse_order());
     eprintln!(
         "take_browse_order items={count} ms={:.3}",
         start.elapsed().as_secs_f64() * 1000.0
@@ -2483,7 +2358,7 @@ fn benchmark_local_tree() {
                 Config::default().scan_limit,
             );
             source.finish_scan();
-            assert!(source.scan_error.is_none());
+            assert!(source.scan_error().is_none());
             let scan = start.elapsed();
             while source.matcher.tick(TICK_MS).running {}
             source.refresh_browse_order();

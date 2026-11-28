@@ -5,37 +5,64 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 
-use nucleo::pattern::{CaseMatching, Normalization};
-use nucleo::{Config as MatchConfig, Nucleo};
+use nucleo::pattern::{CaseMatching, Normalization, Pattern};
+use nucleo::{Config as MatchConfig, Matcher, Nucleo};
 
 use crate::Mode;
 use crate::config::Config;
 use crate::scan::{self, Entry};
 
+/// Nucleo tick budget per frame. Keeps redraws under 16 ms while a scan is running.
+pub(super) const TICK_MS: u64 = 10;
+
+/// What one frame's tick did to a list.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Tick {
+    /// The matches changed, or the scan finished.
+    pub(super) changed: bool,
+    /// Something on screen may have moved, including the spinner and the
+    /// count while the list is still filling.
+    pub(super) redraw: bool,
+}
+
+/// The characters of `item` that `pattern` matched, as sorted char positions,
+/// for highlighting. Worked out only for the rows on screen.
+pub(super) fn match_positions(
+    pattern: &Pattern,
+    item: &nucleo::Item<'_, Entry>,
+    matcher: &mut Matcher,
+    out: &mut Vec<u32>,
+) {
+    out.clear();
+    pattern.indices(item.matcher_columns[0].slice(..), matcher, out);
+    out.sort_unstable();
+    out.dedup();
+}
+
 /// One mode's candidates: its matcher and the scan that feeds it.
 /// Sources are created the first time a mode is shown and kept, so switching
 /// back with Tab is instant.
 pub(super) struct Source {
-    pub(super) mode: Mode,
+    mode: Mode,
     pub(super) matcher: Nucleo<Entry>,
-    pub(super) scan_done: Arc<AtomicBool>,
-    pub(super) cancel: Arc<AtomicBool>,
+    scan_done: Arc<AtomicBool>,
+    cancel: Arc<AtomicBool>,
     /// Set when the walk stopped at the configured ceiling, so the count on
     /// screen can say the list is short rather than look complete.
-    pub(super) truncated: Arc<AtomicBool>,
-    pub(super) scanner: Option<JoinHandle<Result<Vec<u32>, String>>>,
-    pub(super) scan_error: Option<String>,
+    truncated: Arc<AtomicBool>,
+    scanner: Option<JoinHandle<Result<Vec<u32>, String>>>,
+    scan_error: Option<String>,
     /// Which row is at the top of the list. See `scroll_window`.
     pub(super) first: usize,
     /// The order the scan handed back, held until every item has reached the
     /// snapshot it indexes into.
-    pub(super) scanned_order: Option<Vec<u32>>,
+    scanned_order: Option<Vec<u32>>,
     pub(super) selected: u32,
-    pub(super) query_empty: bool,
+    query_empty: bool,
     /// Item indices in browse order (shallow paths first, then by name), built
     /// once the scan has finished. With no query nucleo lists items in the order
     /// the parallel walk found them, which is noise to a reader.
-    pub(super) browse_order: Option<Vec<u32>>,
+    browse_order: Option<Vec<u32>>,
 }
 
 impl Source {
@@ -76,7 +103,7 @@ impl Source {
 
     /// Browse order applies to scanned modes with an empty query. zoxide's own
     /// order (by score) is the point of recent mode, so it is left alone.
-    pub(super) fn browsing(&self) -> bool {
+    fn browsing(&self) -> bool {
         self.query_empty && !matches!(self.mode, Mode::Recent | Mode::Favorites)
     }
 
@@ -119,6 +146,13 @@ impl Source {
         Some(self.visible(self.selected)?.data.clone())
     }
 
+    /// Moves the selection by `rows`, stopping at the top. The bottom is
+    /// enforced by `clamp_selection`, as matches can still be arriving.
+    pub(super) fn move_selection(&mut self, rows: isize) {
+        let rows = i32::try_from(rows).unwrap_or(if rows < 0 { i32::MIN } else { i32::MAX });
+        self.selected = self.selected.saturating_add_signed(rows);
+    }
+
     pub(super) fn clamp_selection(&mut self) {
         let count = self.matcher.snapshot().matched_item_count();
         if count == 0 {
@@ -128,11 +162,47 @@ impl Source {
         }
     }
 
+    /// Moves the scan and the matcher on by one frame.
+    pub(super) fn tick(&mut self) -> Tick {
+        let just_finished = self.collect_scan_result();
+        // A finished list needs no time budget; spending one delayed every
+        // keystroke behind it.
+        let busy = self.scanning();
+        let status = self.matcher.tick(if busy { TICK_MS } else { 0 });
+        self.refresh_browse_order();
+        self.clamp_selection();
+        Tick {
+            changed: just_finished || status.changed,
+            redraw: just_finished || status.changed || status.running || busy,
+        }
+    }
+
+    /// Waits for the scan to end and the matcher to take in all it found.
+    pub(super) fn settle(&mut self) {
+        self.finish_scan();
+        while self.matcher.tick(TICK_MS).running {}
+    }
+
+    /// Whether the scan is still feeding the list.
+    pub(super) fn scanning(&self) -> bool {
+        !self.scan_done.load(Ordering::Acquire)
+    }
+
+    /// Whether the scan stopped at the ceiling, leaving the list short.
+    pub(super) fn truncated(&self) -> bool {
+        self.truncated.load(Ordering::Acquire)
+    }
+
+    /// Why the list could not be loaded, when it could not.
+    pub(super) fn scan_error(&self) -> Option<&str> {
+        self.scan_error.as_deref()
+    }
+
     /// Collect only completed workers, keeping slow history queries off the UI thread.
     /// Says whether the walk just finished, so the caller can retire the
     /// spinner and show the final count instead of leaving both mid-scan
     /// until the reader happens to press something.
-    pub(super) fn collect_scan_result(&mut self) -> bool {
+    fn collect_scan_result(&mut self) -> bool {
         let finished = self
             .scanner
             .as_ref()
@@ -143,6 +213,7 @@ impl Source {
         finished
     }
 
+    /// Waits for the scan to end and takes what it handed back.
     pub(super) fn finish_scan(&mut self) {
         if let Some(handle) = self.scanner.take() {
             match handle
@@ -155,9 +226,7 @@ impl Source {
             self.scan_done.store(true, Ordering::Release);
         }
     }
-}
 
-impl Source {
     /// Throw the source away without making the caller wait for it. Dropping
     /// one waits for its scanner to notice the cancel flag and then frees a
     /// matcher holding every scanned path, which together cost tens of
@@ -167,6 +236,32 @@ impl Source {
         self.cancel.store(true, Ordering::Relaxed);
         std::thread::spawn(move || drop(self));
     }
+
+    /// A list of `mode` whose scan has already ended, empty, and with `error`
+    /// if it failed. Stands in for a history zoxide could not give.
+    #[cfg(test)]
+    pub(super) fn ended(mode: Mode, error: Option<&str>) -> Self {
+        Self {
+            mode,
+            matcher: Nucleo::new(MatchConfig::DEFAULT.match_paths(), Arc::new(|| {}), None, 1),
+            scan_done: Arc::new(AtomicBool::new(true)),
+            cancel: Arc::new(AtomicBool::new(false)),
+            truncated: Arc::new(AtomicBool::new(false)),
+            scanner: None,
+            scan_error: error.map(str::to_string),
+            first: 0,
+            scanned_order: Some(Vec::new()),
+            selected: 0,
+            query_empty: true,
+            browse_order: None,
+        }
+    }
+
+    /// Whether the list is shown in the order the walk built.
+    #[cfg(test)]
+    pub(super) fn in_browse_order(&self) -> bool {
+        self.browse_order.is_some()
+    }
 }
 
 impl Drop for Source {
@@ -174,6 +269,95 @@ impl Drop for Source {
         self.cancel.store(true, Ordering::Relaxed);
         if let Some(handle) = self.scanner.take() {
             let _ = handle.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_real_scan_hands_back_the_whole_path_it_found() {
+        let root =
+            crate::testing::temp_dir().join(format!("tadoru-roundtrip-{}", std::process::id()));
+        let folder = root.join("outer").join("日本語 folder");
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("note.txt");
+        std::fs::write(&file, "x").unwrap();
+
+        // Entries carry the name relative to the scan root, so what a mode
+        // hands the shell is rebuilt rather than stored. It has to come back
+        // byte for byte, including a name outside ASCII.
+        let config = Config::default();
+        for (mode, expected) in [(Mode::Dirs, folder.clone()), (Mode::Files, folder.clone())] {
+            let mut source = Source::start(mode, &root, &config, config.scan_limit);
+            source.finish_scan();
+            let query = if mode == Mode::Files {
+                "note.txt"
+            } else {
+                "日本語 folder"
+            };
+            source.set_query(query, false);
+            while source.matcher.tick(TICK_MS).running {}
+            let entry = source.selected_entry().expect("one match");
+            // Files hand back the folder that holds the file.
+            assert_eq!(entry.output_path(mode), expected, "{mode:?}");
+        }
+        crate::testing::remove_tree(&root);
+    }
+
+    #[test]
+    fn typing_takes_fzf_s_marks_for_exact_start_end_and_leaving_out() {
+        let root = crate::testing::temp_dir().join(format!("tadoru-exact-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a_x_b_c.txt"), "").unwrap();
+        std::fs::write(root.join("abc.txt"), "").unwrap();
+        std::fs::write(root.join("abc.md"), "").unwrap();
+        let matched = |query: &str| {
+            let mut source = Source::start(Mode::Files, &root, &Config::default(), 0);
+            source.finish_scan();
+            source.set_query(query, false);
+            while source.matcher.tick(TICK_MS).running {}
+            let snapshot = source.matcher.snapshot();
+            let mut names: Vec<String> = (0..snapshot.matched_item_count())
+                .filter_map(|n| snapshot.get_matched_item(n))
+                .map(|item| item.data.display.clone())
+                .collect();
+            names.sort();
+            names
+        };
+        // Plain letters match in order with gaps; a leading ' wants them
+        // side by side, and ! leaves out what matches.
+        assert_eq!(matched("abc"), ["a_x_b_c.txt", "abc.md", "abc.txt"]);
+        assert_eq!(matched("'abc"), ["abc.md", "abc.txt"]);
+        assert_eq!(matched("!'abc"), ["a_x_b_c.txt"]);
+        // After !, the letters are taken side by side even without the '.
+        assert_eq!(matched("!abc"), ["a_x_b_c.txt"]);
+        // ^ holds to the start of the path and $ to its end.
+        assert_eq!(matched("^a_x"), ["a_x_b_c.txt"]);
+        assert_eq!(matched(".md$"), ["abc.md"]);
+        // Words apart must all match.
+        assert_eq!(matched("'abc txt$"), ["abc.txt"]);
+        // Upper and lower case are not told apart.
+        assert_eq!(matched("'ABC.MD"), ["abc.md"]);
+        crate::testing::remove_tree(&root);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn network_scan_finishes_with_an_error_and_no_candidates() {
+        for mode in [Mode::Dirs, Mode::Files] {
+            let mut source = Source::start(
+                mode,
+                Path::new(r"\\unreachable.invalid\share"),
+                &Config::default(),
+                0,
+            );
+            source.finish_scan();
+            assert!(source.scan_error().unwrap().contains("blocked"));
+            assert!(!source.scanning());
+            assert_eq!(source.matcher.snapshot().item_count(), 0);
         }
     }
 }

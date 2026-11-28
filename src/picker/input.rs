@@ -1,12 +1,13 @@
 //! Keys, other than those of the panels that float over the screen.
 
-use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use super::{Action, Nav, Picker, mode_index};
-use crate::{Mode, open};
+use super::{Nav, Outcome, Picker, mode_index};
+use crate::Mode;
+use crate::action_menu::Decision as MenuDecision;
+use crate::key_menu::{Command, Decision as KeysDecision};
 
 /// How long after Backspace deleted something a press on the empty filter
 /// is still taken as clearing rather than as going up. Time alone decides:
@@ -14,13 +15,28 @@ use crate::{Mode, open};
 /// moment and presses again is exactly the press too many this is for.
 pub(super) const ERASE_PAUSE: Duration = Duration::from_millis(1500);
 
+/// Rows that PageUp and PageDown move.
+pub(super) const PAGE: isize = 10;
+
+/// Whether the key is Ctrl with a letter, AltGr aside: AltGr arrives as
+/// Ctrl+Alt on Windows and types a character.
+fn ctrl_letter(key: &KeyEvent) -> Option<char> {
+    match key.code {
+        KeyCode::Char(letter)
+            if key.modifiers.contains(KeyModifiers::CONTROL)
+                && !key.modifiers.contains(KeyModifiers::ALT) =>
+        {
+            Some(letter.to_ascii_lowercase())
+        }
+        _ => None,
+    }
+}
+
 impl Picker {
-    /// Whether a button press should be discarded as belonging to the screen
-    /// that was on show a moment ago.
     /// Backspace deleted a letter: for a while, a press on the empty filter
     /// clears rather than climbs.
     pub(super) fn note_erase(&mut self) {
-        self.last_erase = Some(std::time::Instant::now());
+        self.last_erase = Some(Instant::now());
     }
 
     /// Whether Backspace on an empty filter goes up. It does, unless Backspace
@@ -29,7 +45,7 @@ impl Picker {
     /// meant to go. A swallowed press keeps the pause going, so holding the
     /// key past the empty filter stays put for as long as it is held.
     pub(super) fn backspace_goes_up(&mut self) -> bool {
-        let now = std::time::Instant::now();
+        let now = Instant::now();
         if self
             .last_erase
             .is_some_and(|at| now.duration_since(at) <= ERASE_PAUSE)
@@ -40,71 +56,91 @@ impl Picker {
         true
     }
 
-    pub(super) fn handle_key(&mut self, key: KeyEvent) -> Action {
+    pub(super) fn handle_key(&mut self, key: KeyEvent) -> Outcome {
         self.clicks.forget();
         // A filter cleared with Esc was meant to be cleared, so Backspace
         // right after it goes up without the pause.
         if key.code == KeyCode::Esc {
             self.last_erase = None;
         }
-        if self.naming.is_some() {
-            self.handle_naming_key(key);
-            return Action::Continue;
-        }
-        if let Some(menu) = &mut self.menu {
-            let decision = menu.handle(key);
-            // Ctrl-X in the menu sets what follows for the rest of the run.
-            self.after_action = menu.after;
-            return match decision {
-                crate::action_menu::Decision::Stay => Action::Continue,
-                crate::action_menu::Decision::Close => {
-                    self.menu = None;
-                    Action::Continue
-                }
-                crate::action_menu::Decision::Run(action) => {
-                    let target = menu.target.clone();
-                    self.menu = None;
-                    Action::Execute(Box::new((*action, target)))
-                }
-            };
-        }
-        if let Some(keys) = &mut self.keys {
-            return match keys.handle(key) {
-                crate::key_menu::Decision::Stay => Action::Continue,
-                crate::key_menu::Decision::Close => {
-                    self.keys = None;
-                    Action::Continue
-                }
-                crate::key_menu::Decision::Run(command) => {
-                    self.keys = None;
-                    match command {
-                        crate::key_menu::Command::Go(mode) => {
-                            self.switch_to(mode);
-                            Action::Continue
-                        }
-                        crate::key_menu::Command::ToggleTree => {
-                            self.toggle_tree();
-                            Action::Continue
-                        }
-                        // Pressed for the reader, so a row and its shortcut
-                        // can never come to do different things.
-                        crate::key_menu::Command::Press(code, modifiers) => {
-                            self.handle_key(KeyEvent::new(code, modifiers))
-                        }
-                    }
-                }
-            };
+        if let Some(outcome) = self.handle_panel_key(key) {
+            return outcome;
         }
         self.notice.clear();
         if self.places.is_some() {
             return self.handle_places_key(key);
         }
+        if let Some(outcome) = self.handle_shared_key(key) {
+            return outcome;
+        }
+        if self.mode == Mode::Browse {
+            self.handle_browse_key(key)
+        } else {
+            self.handle_search_key(key)
+        }
+    }
+
+    /// Keys for whichever panel is open over the screen: the name prompt, the
+    /// action menu or the panel of keys. None when no panel is open.
+    fn handle_panel_key(&mut self, key: KeyEvent) -> Option<Outcome> {
+        if self.naming.is_some() {
+            self.handle_naming_key(key);
+            return Some(Outcome::Continue);
+        }
+        if let Some(menu) = &mut self.menu {
+            let decision = menu.handle(key);
+            // Ctrl-X in the menu sets what follows for the rest of the run.
+            self.after_action = menu.after;
+            return Some(match decision {
+                MenuDecision::Stay => Outcome::Continue,
+                MenuDecision::Close => {
+                    self.menu = None;
+                    Outcome::Continue
+                }
+                MenuDecision::Run(action) => {
+                    let target = menu.target.clone();
+                    self.menu = None;
+                    Outcome::Execute(Box::new((*action, target)))
+                }
+            });
+        }
+        let keys = self.keys.as_mut()?;
+        Some(match keys.handle(key) {
+            KeysDecision::Stay => Outcome::Continue,
+            KeysDecision::Close => {
+                self.keys = None;
+                Outcome::Continue
+            }
+            KeysDecision::Run(command) => {
+                self.keys = None;
+                match command {
+                    Command::Go(mode) => {
+                        self.switch_to(mode);
+                        Outcome::Continue
+                    }
+                    Command::ToggleTree => {
+                        self.toggle_tree();
+                        Outcome::Continue
+                    }
+                    // Pressed for the reader, so a row and its shortcut can
+                    // never come to do different things.
+                    Command::Press(code, modifiers) => {
+                        self.handle_key(KeyEvent::new(code, modifiers))
+                    }
+                }
+            }
+        })
+    }
+
+    /// Keys that do the same on every screen. None for a key they leave to
+    /// the screen.
+    fn handle_shared_key(&mut self, key: KeyEvent) -> Option<Outcome> {
         // Some terminals send Ctrl-Space as a bare NUL.
         if key.code == KeyCode::Null
             || (key.code == KeyCode::Char(' ') && key.modifiers == KeyModifiers::CONTROL)
         {
             self.keys = Some(crate::key_menu::KeyMenu::new(self.mode, self.in_tree()));
-            return Action::Continue;
+            return Some(Outcome::Continue);
         }
         // Ctrl does the same as Alt here. Terminals that use Alt with the
         // arrows to move between panes never pass those keys on, and a history
@@ -119,63 +155,38 @@ impl Picker {
             } else {
                 Nav::Back
             });
-            return Action::Continue;
+            return Some(Outcome::Continue);
         }
-        // Ctrl-T goes back too, as it does after a tag jump in Vim. AltGr
-        // arrives as Ctrl+Alt on Windows and types a character, so Alt rules
-        // it out.
+        // Ctrl-T goes back too, as it does after a tag jump in Vim. Alt rules
+        // out AltGr, which arrives as Ctrl+Alt on Windows.
         if key.code == KeyCode::Char('t') && key.modifiers == KeyModifiers::CONTROL {
             self.navigate(Nav::Back);
-            return Action::Continue;
+            return Some(Outcome::Continue);
         }
         // Straight to a search by its letter; favorites are the starred ones.
         // Shift-Tab only steps forward, so by that key alone favorites is
         // three presses from dirs and four from browse. Ctrl with a letter
         // rather than Alt with a digit, which a terminal may keep for
         // switching its own tabs.
-        // AltGr arrives as Ctrl+Alt on Windows and types a character.
-        if key.modifiers.contains(KeyModifiers::CONTROL)
-            && !key.modifiers.contains(KeyModifiers::ALT)
-            && let KeyCode::Char(letter) = key.code
-            && let Some(mode) = match letter.to_ascii_lowercase() {
-                'd' => Some(Mode::Dirs),
-                'f' => Some(Mode::Files),
-                'r' => Some(Mode::Recent),
-                's' => Some(Mode::Favorites),
-                _ => None,
-            }
-        {
+        if let Some(mode) = ctrl_letter(&key).and_then(|letter| match letter {
+            'd' => Some(Mode::Dirs),
+            'f' => Some(Mode::Files),
+            'r' => Some(Mode::Recent),
+            's' => Some(Mode::Favorites),
+            _ => None,
+        }) {
             self.switch_to(mode);
-            return Action::Continue;
+            return Some(Outcome::Continue);
         }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match (key.code, ctrl) {
             (KeyCode::Char('p'), true) => {
                 let target = self.selected_path().unwrap_or_else(|| self.root.clone());
                 self.open_menu(target);
-                return Action::Continue;
             }
-            (KeyCode::Char('n'), true) => {
-                self.start_naming();
-                return Action::Continue;
-            }
-            (KeyCode::Char('b'), true) => {
-                self.toggle_pin();
-                return Action::Continue;
-            }
-            (KeyCode::F(5), _) => {
-                self.reload_pinned();
-                self.preview = None;
-                if self.in_tree() {
-                    self.tree().refresh();
-                } else if self.mode == Mode::Browse {
-                    self.browser().refresh();
-                } else {
-                    self.sources[mode_index(self.mode)] = None;
-                    self.source();
-                }
-                return Action::Continue;
-            }
+            (KeyCode::Char('n'), true) => self.start_naming(),
+            (KeyCode::Char('b'), true) => self.toggle_pin(),
+            (KeyCode::F(5), _) => self.refresh(),
             (KeyCode::Esc, _) => {
                 let has_filter = if self.in_tree() {
                     !self.tree_view.query.is_empty()
@@ -184,119 +195,93 @@ impl Picker {
                 } else {
                     !self.query.is_empty()
                 };
-                if has_filter {
-                    self.set_query("");
-                    return Action::Continue;
+                if !has_filter {
+                    return Some(Outcome::Cancel);
                 }
-                return Action::Cancel;
+                self.set_query("");
             }
-            (KeyCode::Char('c'), true) => return Action::Cancel,
-            (KeyCode::Enter, _) => return Action::Accept,
-            (KeyCode::Tab, _) => {
-                self.toggle_browse();
-                return Action::Continue;
-            }
-            (KeyCode::BackTab, _) => {
-                self.next_search_mode();
-                return Action::Continue;
-            }
+            (KeyCode::Char('c'), true) => return Some(Outcome::Cancel),
+            (KeyCode::Enter, _) => return Some(Outcome::Accept),
+            (KeyCode::Tab, _) => self.toggle_browse(),
+            (KeyCode::BackTab, _) => self.next_search_mode(),
             // Hand the selection to the desktop and stay open. O opens, as o
             // does in the action menu and in yazi; E shows it in Explorer.
-            (KeyCode::Char('o'), true) => {
-                if let Some(path) = self.selected_path() {
-                    self.report_open(&path, open::launch(&path));
-                }
-                return Action::Continue;
-            }
-            (KeyCode::Char('e'), true) => {
-                if let Some(path) = self.selected_path() {
-                    self.report_open(&path, open::reveal(&path));
-                }
-                return Action::Continue;
-            }
-            _ => {}
+            (KeyCode::Char('o'), true) => self.hand_over(false),
+            (KeyCode::Char('e'), true) => self.hand_over(true),
+            _ => return None,
         }
-        if self.mode == Mode::Browse {
-            return self.handle_browse_key(key);
+        Some(Outcome::Continue)
+    }
+
+    /// F5: reads again what the screen shows.
+    fn refresh(&mut self) {
+        self.reload_pinned();
+        self.preview = None;
+        if self.in_tree() {
+            self.tree().refresh();
+        } else if self.mode == Mode::Browse {
+            self.browser().refresh();
+        } else {
+            self.sources[mode_index(self.mode)] = None;
+            self.source();
         }
+    }
+
+    fn handle_search_key(&mut self, key: KeyEvent) -> Outcome {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match (key.code, ctrl) {
-            (KeyCode::Up, _) | (KeyCode::Char('k'), true) => {
-                let s = self.source();
-                s.selected = s.selected.saturating_sub(1);
-                Action::Continue
-            }
-            (KeyCode::Down, _) | (KeyCode::Char('j'), true) => {
-                let s = self.source();
-                s.selected = s.selected.saturating_add(1);
-                Action::Continue
-            }
+            (KeyCode::Up, _) | (KeyCode::Char('k'), true) => self.source().move_selection(-1),
+            (KeyCode::Down, _) | (KeyCode::Char('j'), true) => self.source().move_selection(1),
             // Backspace deletes, and on an empty filter widens the search
             // as Left does, unless it has just been clearing: see
             // backspace_goes_up.
             (KeyCode::Backspace, _) => {
                 if !self.query.is_empty() {
-                    let mut q = self.query.clone();
-                    q.pop();
-                    self.set_query(&q);
+                    let mut query = self.query.clone();
+                    query.pop();
+                    self.set_query(&query);
                     self.note_erase();
                 } else if self.backspace_goes_up() {
                     self.navigate(Nav::Up);
                 }
-                Action::Continue
             }
-            (KeyCode::Char('u'), true) => {
-                self.set_query("");
-                Action::Continue
-            }
+            (KeyCode::Char('u'), true) => self.set_query(""),
             // Offered only while a list is short, and announced there rather
             // than in the key hints, which stay the same all session.
             (KeyCode::Char('a'), true) => {
-                if self.source().truncated.load(Ordering::Acquire) {
+                if self.source().truncated() {
                     self.unlimited = true;
-                    let idx = mode_index(self.mode);
-                    if let Some(stale) = self.sources[idx].take() {
+                    if let Some(stale) = self.sources[mode_index(self.mode)].take() {
                         stale.retire();
                     }
                     self.source();
                     self.notice
                         .info("Collecting the rest of this folder".into());
                 }
-                Action::Continue
             }
             // The same key that climbs a level in browse. Here the level is
             // the root the scan started from, so the search widens by one.
             // Ctrl-H is Left, as Ctrl-J, Ctrl-K and Ctrl-L are the other
             // arrows, on every screen.
-            (KeyCode::Left, _) | (KeyCode::Char('h'), true) => {
-                self.navigate(Nav::Up);
-                Action::Continue
-            }
+            (KeyCode::Left, _) | (KeyCode::Char('h'), true) => self.navigate(Nav::Up),
             // The same key that goes down a level in browse, and the same move
             // as a click on the preview. Enter would cd there and quit.
             (KeyCode::Right, _) | (KeyCode::Char('l'), true) => {
-                match self.selected_path() {
-                    // Favorites keeps folders that have been deleted, so they
-                    // can be unpinned, and browse has nowhere to open for one.
-                    Some(path) if !path.exists() => {
-                        self.notice
-                            .problem(format!("Not there any more: {}", path.display()));
-                    }
-                    Some(path) => self.go_into(&path),
-                    None => {}
+                if let Some(path) = self.selected_existing() {
+                    self.browse_at(&path);
                 }
-                Action::Continue
             }
             (KeyCode::Char(c), false) if crate::keys::is_typed_text(&key) => {
-                let mut q = self.query.clone();
-                q.push(c);
-                self.set_query(&q);
-                Action::Continue
+                let mut query = self.query.clone();
+                query.push(c);
+                self.set_query(&query);
             }
-            _ => Action::Continue,
+            _ => {}
         }
+        Outcome::Continue
     }
 
-    pub(super) fn handle_browse_key(&mut self, key: KeyEvent) -> Action {
+    fn handle_browse_key(&mut self, key: KeyEvent) -> Outcome {
         if self.tree_view.shown {
             return self.handle_tree_key(key);
         }
@@ -306,14 +291,14 @@ impl Picker {
         if key.code == KeyCode::Backspace {
             let b = self.browser();
             if !b.filter.is_empty() {
-                let mut f = b.filter.clone();
-                f.pop();
-                b.set_filter(&f);
+                let mut filter = b.filter.clone();
+                filter.pop();
+                b.set_filter(&filter);
                 self.note_erase();
             } else if self.backspace_goes_up() {
                 self.browser().up();
             }
-            return Action::Continue;
+            return Outcome::Continue;
         }
         let b = self.browser();
         match (key.code, ctrl) {
@@ -321,16 +306,17 @@ impl Picker {
             (KeyCode::Right, _) | (KeyCode::Char('l'), true) => b.enter(),
             (KeyCode::Up, _) | (KeyCode::Char('k'), true) => b.move_selection(-1),
             (KeyCode::Down, _) | (KeyCode::Char('j'), true) => b.move_selection(1),
-            (KeyCode::PageUp, _) => b.move_selection(-10),
-            (KeyCode::PageDown, _) => b.move_selection(10),
+            (KeyCode::PageUp, _) => b.move_selection(-PAGE),
+            (KeyCode::PageDown, _) => b.move_selection(PAGE),
+
             (KeyCode::Char('u'), true) => b.set_filter(""),
             (KeyCode::Char(c), false) if crate::keys::is_typed_text(&key) => {
-                let mut f = b.filter.clone();
-                f.push(c);
-                b.set_filter(&f);
+                let mut filter = b.filter.clone();
+                filter.push(c);
+                b.set_filter(&filter);
             }
             _ => {}
         }
-        Action::Continue
+        Outcome::Continue
     }
 }

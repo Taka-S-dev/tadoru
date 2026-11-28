@@ -14,7 +14,7 @@ mod terminal;
 mod tree_view;
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+
 use std::time::Duration;
 
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -35,9 +35,7 @@ use crate::{Mode, PickArgs};
 
 type Error = Box<dyn std::error::Error>;
 
-/// Nucleo tick budget per frame. Keeps redraws under 16 ms while a scan is running.
-const TICK_MS: u64 = 10;
-
+/// How long the loop waits for input before moving the scans on again.
 const POLL: Duration = Duration::from_millis(16);
 
 const MODE_ORDER: [Mode; 5] = [
@@ -123,49 +121,22 @@ impl Nav {
     const WIDTH: u16 = 3;
 }
 
-enum Action {
+/// What a key leaves the picker to do.
+enum Outcome {
     Continue,
+    /// Enter: hand the selection to the shell.
     Accept,
     Cancel,
+    /// Run an action from the menu on a path.
     Execute(Box<(crate::actions::Action, PathBuf)>),
 }
 
 pub fn run(args: PickArgs, root: PathBuf, config: Config) -> Result<Option<PathBuf>, Error> {
-    let mut notice = Notice::default();
-    let pinned = crate::favorites::Index::load().unwrap_or_else(|error| {
-        notice.problem(format!("Cannot load favorite markers: {error}"));
-        crate::favorites::Index::default()
-    });
     let (mode, refused) = opening_screen(args.mode, &root);
-    let mut picker = Picker {
-        sources: std::array::from_fn(|_| None),
-        browser: (mode == Mode::Browse).then(|| Browser::new(root.clone())),
-        browser_root: root.clone(),
-        search_mode: first_search(args.mode),
-        mode,
-        query: String::new(),
-        root,
-        config,
-        unlimited: false,
-        roots: RootHistory::default(),
-        highlighter: Matcher::new(MatchConfig::DEFAULT.match_paths()),
-        preview: None,
-        frame_count: 0,
-        notice,
-        pinned,
-        menu: None,
-        naming: None,
-        keys: None,
-        tree_view: TreeView::default(),
-        places: None,
-        places_query: String::new(),
-        hits: Hits::default(),
-        clicks: Clicks::default(),
-        after_action: crate::actions::Then::Stay,
-        after_cd: None,
-        last_erase: None,
-    };
+    let mut picker = Picker::new(root, mode, config);
+    picker.search_mode = first_search(args.mode);
     picker.after_action = args.after_action;
+    picker.reload_pinned();
     if let Some(reason) = refused {
         picker.notice.info(reason);
     }
@@ -173,11 +144,10 @@ pub fn run(args: PickArgs, root: PathBuf, config: Config) -> Result<Option<PathB
 
     if args.select_1 && args.mode != Mode::Browse {
         let source = picker.source();
-        source.finish_scan();
-        if let Some(error) = &source.scan_error {
-            return Err(error.clone().into());
+        source.settle();
+        if let Some(error) = source.scan_error() {
+            return Err(error.into());
         }
-        while source.matcher.tick(TICK_MS).running {}
         if source.matcher.snapshot().matched_item_count() == 0 {
             return Ok(None);
         }
@@ -223,6 +193,41 @@ fn opening_screen(asked: Mode, root: &Path) -> (Mode, Option<String>) {
     match crate::scan::scan_allowed(root) {
         Ok(()) => (asked, None),
         Err(reason) => (Mode::Browse, Some(format!("Opened in browse: {reason}"))),
+    }
+}
+
+impl Picker {
+    /// A picker showing `mode` with nothing scanned yet. Favorites are not
+    /// read here; see `reload_pinned`.
+    fn new(root: PathBuf, mode: Mode, config: Config) -> Self {
+        Self {
+            sources: std::array::from_fn(|_| None),
+            browser: (mode == Mode::Browse).then(|| Browser::new(root.clone())),
+            browser_root: root.clone(),
+            search_mode: first_search(mode),
+            mode,
+            query: String::new(),
+            root,
+            config,
+            unlimited: false,
+            roots: RootHistory::default(),
+            highlighter: Matcher::new(MatchConfig::DEFAULT.match_paths()),
+            preview: None,
+            frame_count: 0,
+            notice: Notice::default(),
+            pinned: crate::favorites::Index::default(),
+            menu: None,
+            naming: None,
+            keys: None,
+            tree_view: TreeView::default(),
+            places: None,
+            places_query: String::new(),
+            hits: Hits::default(),
+            clicks: Clicks::default(),
+            after_action: crate::actions::Then::Stay,
+            after_cd: None,
+            last_erase: None,
+        }
     }
 }
 
@@ -278,12 +283,7 @@ impl Picker {
     fn source_for(&mut self, mode: Mode) -> &mut Source {
         let idx = mode_index(mode);
         if self.sources[idx].is_none() {
-            let limit = if self.unlimited {
-                0
-            } else {
-                self.config.scan_limit
-            };
-            let mut source = Source::start(mode, &self.root, &self.config, limit);
+            let mut source = self.start_scan(mode, &self.root);
             let query = if matches!(mode, Mode::Recent | Mode::Favorites) {
                 &self.places_query
             } else {
@@ -293,6 +293,17 @@ impl Picker {
             self.sources[idx] = Some(source);
         }
         self.sources[idx].as_mut().expect("just created")
+    }
+
+    /// Starts a scan of `root` for `mode`, up to the configured ceiling unless
+    /// the reader has asked for everything.
+    fn start_scan(&self, mode: Mode, root: &Path) -> Source {
+        let limit = if self.unlimited {
+            0
+        } else {
+            self.config.scan_limit
+        };
+        Source::start(mode, root, &self.config, limit)
     }
 
     fn set_query(&mut self, query: &str) {
@@ -342,11 +353,6 @@ impl Picker {
         self.mode = Mode::Browse;
         self.browser().navigate_to(path);
         self.preview = None;
-    }
-
-    /// Right on a search result: a look inside, in browse.
-    fn go_into(&mut self, path: &Path) {
-        self.browse_at(path);
     }
 
     /// Moves the scan root, remembering where the search came from.
@@ -479,31 +485,7 @@ impl Picker {
         // on screen moving.
         let mut dirty = true;
         loop {
-            if self.mode != Mode::Browse {
-                let source = self.source();
-                let just_finished = source.collect_scan_result();
-                // A finished list needs no time budget; spending one delayed
-                // every keystroke behind it.
-                let busy = !source.scan_done.load(Ordering::Acquire);
-                let status = source.matcher.tick(if busy { TICK_MS } else { 0 });
-                source.refresh_browse_order();
-                source.clamp_selection();
-                // While the list is still filling the count and the spinner
-                // move on their own.
-                dirty |= just_finished || status.changed || status.running || busy;
-            }
-            if let Some(mode) = self.places {
-                let source = self.source_for(mode);
-                let just_finished = source.collect_scan_result();
-                let busy = !source.scan_done.load(Ordering::Acquire);
-                let status = source.matcher.tick(if busy { TICK_MS } else { 0 });
-                source.clamp_selection();
-                dirty |= just_finished || status.changed || status.running || busy;
-            }
-            if self.in_tree() {
-                dirty |= self.tick_tree_search();
-            }
-            dirty |= self.notice.expire();
+            dirty |= self.tick();
             // Draw only once the input queue is empty. A burst of scroll
             // events then costs one redraw at the end instead of one per
             // notch, which is what made the picker stop answering during a
@@ -516,140 +498,168 @@ impl Picker {
                 terminal.draw(|frame| self.render(frame.area(), frame))?;
                 dirty = false;
             }
-
             if !event::poll(POLL)? {
                 continue;
             }
             // Anything the reader did can change what belongs on screen.
             dirty = true;
-            let key = match event::read()? {
-                Event::Mouse(mouse) => {
-                    // The menu reads its own clicks, so the guard against
-                    // presses left over from the previous screen has to be
-                    // applied before handing the event to it as well.
-                    if mouse::is_press(&mouse) && self.clicks.blocked() {
-                        continue;
-                    }
-                    if self.config.mouse
-                        && let Some(menu) = &mut self.menu
-                    {
-                        if !menu.handle_mouse(mouse) {
-                            continue;
-                        }
-                        // The menu is about to close under the pointer, so the
-                        // rest of a quick double tap must not reach whatever
-                        // takes its place.
-                        self.clicks.block();
-                        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)
-                    } else if self.config.mouse
-                        && let Some(keys) = &mut self.keys
-                    {
-                        let Some(code) = keys.handle_mouse(mouse) else {
-                            continue;
-                        };
-                        // Closing under the pointer, as the action menu does.
-                        self.clicks.block();
-                        KeyEvent::new(code, KeyModifiers::NONE)
-                    } else {
-                        self.handle_mouse(mouse);
-                        continue;
-                    }
-                }
-                Event::Key(key) => key,
-                Event::Resize(..) => {
-                    terminal.reopen()?;
-                    continue;
-                }
-                _ => continue,
-            };
-            if key.kind == KeyEventKind::Release {
+            let Some(key) = self.next_key(&mut terminal)? else {
                 continue;
-            }
+            };
             match self.handle_key(key) {
-                Action::Continue => {}
-                Action::Cancel => return Ok(None),
-                Action::Execute(request) => {
-                    let (action, target) = *request;
-                    let name = action.name().to_string();
-                    if action.run_mode() == crate::actions::RunMode::Terminal {
-                        drop(terminal);
-                        let action_screen = ActionScreen::enter()?;
-                        eprintln!("\n{name}\nTarget: {}", target.display());
-                        let result = action.execute_terminal(&target);
-                        let message = match &result {
-                            Ok(status) => format!("{name}: {status}"),
-                            Err(error) => format!("{name}: {error}"),
-                        };
-                        eprintln!("\n{message}\nPress Enter or Esc to return to tadoru.");
-                        let pause = wait_for_return();
-                        drop(action_screen);
-                        terminal = TerminalGuard::enter(self.config.mouse)?;
-                        match result {
-                            Ok(status) if status.success() => self.notice.info(message),
-                            _ => self.notice.problem(message),
-                        }
-                        pause?;
-                        self.preview = None;
-                        if let Some(browser) = &mut self.browser {
-                            browser.refresh();
-                        }
-                    } else {
-                        match action.execute_detached(&target) {
-                            Ok(Some(path)) => self
-                                .notice
-                                .info(format!("Temporary copy: {}", path.display())),
-                            Ok(None) => self.notice.info(format!(
-                                "{}: {}",
-                                if matches!(action, crate::actions::Action::Copy) {
-                                    "Copied"
-                                } else {
-                                    "Started"
-                                },
-                                name
-                            )),
-                            Err(error) => self.notice.problem(format!("{name}: {error}")),
-                        }
-                    }
-                    // What follows: the action's own say, else the run's.
-                    match action.then().unwrap_or(self.after_action) {
-                        crate::actions::Then::Stay => {}
-                        crate::actions::Then::Quit => return Ok(None),
-                        crate::actions::Then::Cd => {
-                            // A file's folder, since the shell cds there.
-                            self.after_cd = Some(match target.parent() {
-                                Some(dir) if !target.is_dir() => dir.to_path_buf(),
-                                _ => target.clone(),
-                            });
-                            return Ok(None);
-                        }
+                Outcome::Continue => {}
+                Outcome::Cancel => return Ok(None),
+                Outcome::Accept => {
+                    if let Some(entry) = self.accepted() {
+                        return Ok(Some(entry));
                     }
                 }
-                Action::Accept => {
-                    if let Some(mode) = self.places {
-                        if let Some(entry) = self.source_for(mode).selected_entry() {
-                            return Ok(Some(entry));
-                        }
-                        continue;
-                    }
-                    if self.mode == Mode::Browse {
-                        let target = if self.tree_view.shown {
-                            self.shown_tree().target()
-                        } else {
-                            self.browser().target()
-                        };
-                        // In the list of drives, with nothing matching the
-                        // filter, there is nowhere to go.
-                        if target.as_os_str().is_empty() {
-                            continue;
-                        }
-                        return Ok(Some(Entry::absolute(target)));
-                    }
-                    if let Some(entry) = self.source().selected_entry() {
-                        return Ok(Some(entry));
+                Outcome::Execute(request) => {
+                    let (action, target) = *request;
+                    if self.execute(&mut terminal, action, target)? {
+                        return Ok(None);
                     }
                 }
             }
         }
+    }
+
+    /// Moves every list on screen on by one frame: the search, a list of
+    /// places over it, and the tree's search. Says whether anything shown
+    /// may have changed.
+    fn tick(&mut self) -> bool {
+        let mut changed = false;
+        if self.mode != Mode::Browse {
+            changed |= self.source().tick().redraw;
+        }
+        if let Some(mode) = self.places {
+            changed |= self.source_for(mode).tick().redraw;
+        }
+        if self.in_tree() {
+            changed |= self.tick_tree_search();
+        }
+        changed | self.notice.expire()
+    }
+
+    /// The next key to act on. Clicks are handled here, except on the
+    /// floating panels, whose clicks are turned into the key they stand for.
+    fn next_key(&mut self, terminal: &mut TerminalGuard) -> Result<Option<KeyEvent>, Error> {
+        let key = match event::read()? {
+            Event::Key(key) if key.kind != KeyEventKind::Release => key,
+            Event::Mouse(mouse) => {
+                // The panels read their own clicks, so the guard against
+                // presses left over from the previous screen has to be
+                // applied before handing the event to them as well.
+                if mouse::is_press(&mouse) && self.clicks.blocked() {
+                    return Ok(None);
+                }
+                let code = match (&mut self.menu, &mut self.keys) {
+                    (Some(menu), _) if self.config.mouse => {
+                        menu.handle_mouse(mouse).then_some(KeyCode::Enter)
+                    }
+                    (None, Some(keys)) if self.config.mouse => keys.handle_mouse(mouse),
+                    _ => {
+                        self.handle_mouse(mouse);
+                        return Ok(None);
+                    }
+                };
+                let Some(code) = code else {
+                    return Ok(None);
+                };
+                // The panel is about to close under the pointer, so the rest
+                // of a quick double tap must not reach whatever takes its place.
+                self.clicks.block();
+                KeyEvent::new(code, KeyModifiers::NONE)
+            }
+            Event::Resize(..) => {
+                terminal.reopen()?;
+                return Ok(None);
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(key))
+    }
+
+    /// What Enter hands to the shell, if there is anything to hand over.
+    fn accepted(&mut self) -> Option<Entry> {
+        if let Some(mode) = self.places {
+            return self.source_for(mode).selected_entry();
+        }
+        if self.mode != Mode::Browse {
+            return self.source().selected_entry();
+        }
+        let target = if self.tree_view.shown {
+            self.shown_tree().target()
+        } else {
+            self.browser().target()
+        };
+        // In the list of drives, with nothing matching the filter, there is
+        // nowhere to go.
+        (!target.as_os_str().is_empty()).then(|| Entry::absolute(target))
+    }
+
+    /// Runs an action from the menu, and says whether the run ends after it.
+    fn execute(
+        &mut self,
+        terminal: &mut TerminalGuard,
+        action: crate::actions::Action,
+        target: PathBuf,
+    ) -> Result<bool, Error> {
+        let name = action.name().to_string();
+        if action.run_mode() == crate::actions::RunMode::Terminal {
+            let ran = terminal.suspended(|| -> Result<_, Error> {
+                let _screen = ActionScreen::enter()?;
+                eprintln!("\n{name}\nTarget: {}", target.display());
+                let result = action.execute_terminal(&target);
+                let message = match &result {
+                    Ok(status) => format!("{name}: {status}"),
+                    Err(error) => format!("{name}: {error}"),
+                };
+                eprintln!("\n{message}\nPress Enter or Esc to return to tadoru.");
+                let ok = result.is_ok_and(|status| status.success());
+                Ok((message, ok, wait_for_return()))
+            })??;
+            let (message, ok, pause) = ran;
+            if ok {
+                self.notice.info(message);
+            } else {
+                self.notice.problem(message);
+            }
+            pause?;
+            // The action may have changed what is on disk.
+            self.preview = None;
+            if let Some(browser) = &mut self.browser {
+                browser.refresh();
+            }
+        } else {
+            match action.execute_detached(&target) {
+                Ok(Some(path)) => self
+                    .notice
+                    .info(format!("Temporary copy: {}", path.display())),
+                Ok(None) => {
+                    let done = if matches!(action, crate::actions::Action::Copy) {
+                        "Copied"
+                    } else {
+                        "Started"
+                    };
+                    self.notice.info(format!("{done}: {name}"));
+                }
+                Err(error) => self.notice.problem(format!("{name}: {error}")),
+            }
+        }
+        // What follows: the action's own say, else the run's.
+        Ok(match action.then().unwrap_or(self.after_action) {
+            crate::actions::Then::Stay => false,
+            crate::actions::Then::Quit => true,
+            crate::actions::Then::Cd => {
+                // A file's folder, since the shell cds there.
+                self.after_cd = Some(match target.parent() {
+                    Some(dir) if !target.is_dir() => dir.to_path_buf(),
+                    _ => target,
+                });
+                true
+            }
+        })
     }
 
     /// The file or directory under the cursor, as is (files mode gives the
@@ -668,6 +678,33 @@ impl Picker {
                 .or_else(|| (!b.at_drives()).then(|| b.cwd.clone()));
         }
         self.source().selected_entry().map(|e| e.path())
+    }
+
+    /// The selected path, unless it is gone. Favorites keeps folders that
+    /// have been deleted, so they can be unpinned, and there is nowhere to go
+    /// for one; that is said rather than nothing happening.
+    fn selected_existing(&mut self) -> Option<PathBuf> {
+        let path = self.selected_path()?;
+        if path.exists() {
+            return Some(path);
+        }
+        self.notice
+            .problem(format!("Not there any more: {}", path.display()));
+        None
+    }
+
+    /// Hands the selection to the desktop: opens it, or with `reveal` shows
+    /// it in the file manager.
+    fn hand_over(&mut self, reveal: bool) {
+        let Some(path) = self.selected_path() else {
+            return;
+        };
+        let result = if reveal {
+            crate::open::reveal(&path)
+        } else {
+            crate::open::launch(&path)
+        };
+        self.report_open(&path, result);
     }
 
     /// Opens the action menu on `target`.

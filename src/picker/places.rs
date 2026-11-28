@@ -1,21 +1,22 @@
 //! The lists of recent places and favorites, floating over the screen.
 
 use std::path::Path;
-use std::sync::atomic::Ordering;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::text::{Line, Span};
+use ratatui::text::Span;
 use ratatui::widgets::{List, ListItem, Paragraph, Wrap};
 use unicode_width::UnicodeWidthStr;
 
+use super::input::PAGE;
 use super::mouse::ListArea;
-use super::render::RowMarks;
-use super::{Action, Picker, mode_index};
+use super::render::{RowMarks, draw_info, draw_prompt};
+use super::source::match_positions;
+use super::{Outcome, Picker, mode_index};
 use crate::ui::list::{highlight_line, scroll_window};
 use crate::ui::text::keep_the_end;
 use crate::ui::theme;
-use crate::{Mode, icons, open};
+use crate::{Mode, icons};
 
 impl Picker {
     /// Opens the list of recent places or favorites over the screen, or
@@ -78,9 +79,9 @@ impl Picker {
 
     /// Keys while a list of places is open. It takes the keys a search
     /// takes, and Enter, Right and the actions work on the place selected.
-    pub(super) fn handle_places_key(&mut self, key: KeyEvent) -> Action {
+    pub(super) fn handle_places_key(&mut self, key: KeyEvent) -> Outcome {
         let Some(mode) = self.places else {
-            return Action::Continue;
+            return Outcome::Continue;
         };
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match (key.code, ctrl) {
@@ -91,7 +92,7 @@ impl Picker {
                     self.set_places_query("");
                 }
             }
-            (KeyCode::Char('c'), true) => return Action::Cancel,
+            (KeyCode::Char('c'), true) => return Outcome::Cancel,
             // The key that opened the list closes it; the other one swaps.
             (KeyCode::Char('r'), true) => self.open_places(Mode::Recent),
             (KeyCode::Char('s'), true) => self.open_places(Mode::Favorites),
@@ -99,33 +100,20 @@ impl Picker {
                 self.places = None;
                 return self.handle_key(key);
             }
-            (KeyCode::Enter, _) => return Action::Accept,
-            (KeyCode::Right, _) | (KeyCode::Char('l'), true) => match self.selected_path() {
-                // Favorites keeps folders that have been deleted, so they
-                // can be unpinned, and there is nowhere to go for one.
-                Some(path) if !path.exists() => {
-                    self.notice
-                        .problem(format!("Not there any more: {}", path.display()));
+            (KeyCode::Enter, _) => return Outcome::Accept,
+            (KeyCode::Right, _) | (KeyCode::Char('l'), true) => {
+                if let Some(path) = self.selected_existing() {
+                    self.go_to_place(&path);
                 }
-                Some(path) => self.go_to_place(&path),
-                None => {}
-            },
+            }
             (KeyCode::Up, _) | (KeyCode::Char('k'), true) => {
-                let s = self.source_for(mode);
-                s.selected = s.selected.saturating_sub(1);
+                self.source_for(mode).move_selection(-1)
             }
             (KeyCode::Down, _) | (KeyCode::Char('j'), true) => {
-                let s = self.source_for(mode);
-                s.selected = s.selected.saturating_add(1);
+                self.source_for(mode).move_selection(1)
             }
-            (KeyCode::PageUp, _) => {
-                let s = self.source_for(mode);
-                s.selected = s.selected.saturating_sub(10);
-            }
-            (KeyCode::PageDown, _) => {
-                let s = self.source_for(mode);
-                s.selected = s.selected.saturating_add(10);
-            }
+            (KeyCode::PageUp, _) => self.source_for(mode).move_selection(-PAGE),
+            (KeyCode::PageDown, _) => self.source_for(mode).move_selection(PAGE),
             (KeyCode::Backspace, _) | (KeyCode::Char('h'), true) => {
                 let mut query = self.places_query.clone();
                 query.pop();
@@ -140,16 +128,8 @@ impl Picker {
                     self.open_menu(target);
                 }
             }
-            (KeyCode::Char('o'), true) => {
-                if let Some(path) = self.selected_path() {
-                    self.report_open(&path, open::launch(&path));
-                }
-            }
-            (KeyCode::Char('e'), true) => {
-                if let Some(path) = self.selected_path() {
-                    self.report_open(&path, open::reveal(&path));
-                }
-            }
+            (KeyCode::Char('o'), true) => self.hand_over(false),
+            (KeyCode::Char('e'), true) => self.hand_over(true),
             (KeyCode::Char(c), false) if crate::keys::is_typed_text(&key) => {
                 let mut query = self.places_query.clone();
                 query.push(c);
@@ -157,7 +137,7 @@ impl Picker {
             }
             _ => {}
         }
-        Action::Continue
+        Outcome::Continue
     }
 
     /// The list of recent places or favorites, floating at the bottom right
@@ -170,7 +150,7 @@ impl Picker {
         let snapshot = source.matcher.snapshot();
         let count = snapshot.matched_item_count();
         let total = snapshot.item_count();
-        let scanning = !source.scan_done.load(Ordering::Acquire);
+        let scanning = source.scanning();
         // Nearly the whole width: the rows are paths, and the end of a path
         // is what tells places apart. The screen under it still shows its
         // prompt and where it is, which is all the list needs of it.
@@ -194,30 +174,14 @@ impl Picker {
             Constraint::Min(0),
         ])
         .areas(inner);
-        frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled("> ", theme::PROMPT),
-                Span::raw(query.clone()),
-            ])),
-            prompt_area,
-        );
-        frame.set_cursor_position((
-            prompt_area.x + 2 + query.chars().count() as u16,
-            prompt_area.y,
-        ));
-        let counts = format!(" {count}/{total} ");
-        frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled(counts.clone(), theme::INFO),
-                Span::styled(
-                    "─".repeat((info_area.width as usize).saturating_sub(counts.width())),
-                    theme::BORDER,
-                ),
-            ])),
+        draw_prompt(frame, prompt_area, &query);
+        draw_info(
+            frame,
             info_area,
+            vec![Span::styled(format!(" {count}/{total} "), theme::INFO)],
         );
         self.hits.places = ListArea::new(rows_area, 0, 0);
-        if let Some(error) = &source.scan_error {
+        if let Some(error) = source.scan_error() {
             frame.render_widget(
                 Paragraph::new(format!("{error}\nF5: retry"))
                     .style(theme::ERROR)
@@ -255,14 +219,7 @@ impl Picker {
         let items: Vec<ListItem> = (first..last)
             .filter_map(|idx| snapshot.get_matched_item(idx).map(|item| (idx, item)))
             .map(|(idx, item)| {
-                indices.clear();
-                pattern.indices(
-                    item.matcher_columns[0].slice(..),
-                    &mut self.highlighter,
-                    &mut indices,
-                );
-                indices.sort_unstable();
-                indices.dedup();
+                match_positions(pattern, &item, &mut self.highlighter, &mut indices);
                 let current = idx == selected;
                 let marks = RowMarks {
                     icons,
