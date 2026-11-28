@@ -1,0 +1,142 @@
+//! Taking over the terminal while the picker is open, and handing it to an
+//! action that runs in it.
+
+use std::io::{self, Write};
+
+use crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers,
+};
+use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
+use ratatui::backend::CrosstermBackend;
+use ratatui::{Terminal, TerminalOptions, Viewport};
+
+use super::Error;
+
+/// The picker draws on stderr so stdout stays clean for the selected path.
+/// Keep command output separate from the inline picker and shell history.
+pub(super) struct ActionScreen;
+
+impl ActionScreen {
+    pub(super) fn enter() -> Result<Self, Error> {
+        crossterm::execute!(io::stderr(), crossterm::terminal::EnterAlternateScreen)?;
+        let screen = Self;
+        crossterm::execute!(
+            io::stderr(),
+            crossterm::terminal::Clear(crossterm::terminal::ClearType::All),
+            crossterm::cursor::MoveTo(0, 0),
+            crossterm::cursor::Show
+        )?;
+        Ok(screen)
+    }
+}
+
+impl Drop for ActionScreen {
+    fn drop(&mut self) {
+        let _ = crossterm::execute!(io::stderr(), crossterm::terminal::LeaveAlternateScreen);
+    }
+}
+
+pub(super) fn wait_for_return() -> Result<(), Error> {
+    enable_raw_mode()?;
+    let result = (|| -> Result<(), Error> {
+        loop {
+            if let Event::Key(key) = event::read()?
+                && key.kind != KeyEventKind::Release
+                && (matches!(key.code, KeyCode::Enter | KeyCode::Esc)
+                    || (key.code == KeyCode::Char('c')
+                        && key.modifiers.contains(KeyModifiers::CONTROL)))
+            {
+                return Ok(());
+            }
+        }
+    })();
+    let restored = disable_raw_mode();
+    result?;
+    restored?;
+    Ok(())
+}
+
+/// Owns raw mode and the alternate screen, including error cleanup.
+pub(super) struct TerminalGuard {
+    pub(super) terminal: Terminal<CrosstermBackend<io::Stderr>>,
+    pub(super) mouse: bool,
+}
+
+impl TerminalGuard {
+    /// Takes the whole window on the terminal's alternate screen, as fzf does
+    /// without --height, so the listing gets every row and the shell's screen
+    /// comes back untouched on exit. Drawn inline over the shell's screen
+    /// instead, the rows it scrolled away counted as the output of the `c`
+    /// command, and a terminal that pins the command line of long output to
+    /// its top edge, as the one in VS Code does, covered the tabs and prompt.
+    pub(super) fn enter(mouse: bool) -> Result<Self, Error> {
+        enable_raw_mode()?;
+        match Self::open() {
+            Ok(terminal) => {
+                let guard = Self { terminal, mouse };
+                if mouse {
+                    crossterm::execute!(io::stderr(), EnableMouseCapture)?;
+                }
+                Ok(guard)
+            }
+            Err(err) => {
+                let _ = disable_raw_mode();
+                Err(err)
+            }
+        }
+    }
+
+    pub(super) fn open() -> Result<Terminal<CrosstermBackend<io::Stderr>>, Error> {
+        crossterm::execute!(io::stderr(), crossterm::terminal::EnterAlternateScreen)?;
+        let terminal = Terminal::with_options(
+            CrosstermBackend::new(io::stderr()),
+            TerminalOptions {
+                viewport: Viewport::Fullscreen,
+            },
+        );
+        match terminal {
+            Ok(mut terminal) => {
+                terminal.clear()?;
+                Ok(terminal)
+            }
+            Err(err) => {
+                let _ =
+                    crossterm::execute!(io::stderr(), crossterm::terminal::LeaveAlternateScreen);
+                Err(err.into())
+            }
+        }
+    }
+
+    /// Clears the screen after the window changed size; the next draw takes
+    /// the new size. Cells outside the old area would otherwise keep whatever
+    /// the terminal put there.
+    pub(super) fn reopen(&mut self) -> Result<(), Error> {
+        self.terminal.clear()?;
+        Ok(())
+    }
+}
+
+impl std::ops::Deref for TerminalGuard {
+    type Target = Terminal<CrosstermBackend<io::Stderr>>;
+    fn deref(&self) -> &Self::Target {
+        &self.terminal
+    }
+}
+
+impl std::ops::DerefMut for TerminalGuard {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.terminal
+    }
+}
+
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        if self.mouse {
+            let _ = crossterm::execute!(io::stderr(), DisableMouseCapture);
+        }
+        // Back to the shell's screen, with the prompt where the picker opened.
+        let _ = crossterm::execute!(io::stderr(), crossterm::terminal::LeaveAlternateScreen);
+        let _ = disable_raw_mode();
+        let _ = io::stderr().flush();
+    }
+}

@@ -1,0 +1,231 @@
+//! The top of the screen: the tabs and list buttons on the border, and the
+//! navigation buttons and path on the row below.
+
+use std::path::{Path, PathBuf};
+
+use ratatui::layout::Rect;
+use ratatui::style::Modifier;
+use ratatui::text::Span;
+use unicode_width::UnicodeWidthStr;
+
+use super::{MODE_ORDER, Nav};
+use crate::Mode;
+use crate::ui::theme;
+
+/// The three buttons, greyed out where there is nowhere to go.
+pub(super) fn nav_buttons(
+    area: Rect,
+    available: [bool; 3],
+) -> (Vec<Span<'static>>, Vec<(Rect, Nav)>, u16) {
+    let limit = area.right();
+    let mut x = area.x;
+    let mut spans = Vec::new();
+    let mut targets = Vec::new();
+    for ((nav, glyph), enabled) in Nav::BUTTONS.iter().zip(available) {
+        spans.push(Span::styled(
+            *glyph,
+            if enabled {
+                theme::HEADER
+            } else {
+                theme::BORDER
+            },
+        ));
+        if enabled && x + Nav::WIDTH <= limit {
+            targets.push((Rect::new(x, area.y, Nav::WIDTH, 1), *nav));
+        }
+        x += Nav::WIDTH;
+    }
+    spans.push(Span::raw(" "));
+    (spans, targets, x + 1)
+}
+
+/// The scan root as a breadcrumb, paired with where each step above the
+/// current one can be clicked. The last segment is bold, so the folder a
+/// search covers can be found in the header at a glance.
+pub(super) fn search_location(
+    path: &Path,
+    area: Rect,
+) -> (Vec<Span<'static>>, Vec<(Rect, PathBuf)>) {
+    let limit = area.x + area.width;
+    let mut x = area.x;
+    let mut spans = Vec::new();
+    let mut targets = Vec::new();
+    for (span, dir) in crumb_spans(path) {
+        let width = span.content.width() as u16;
+        // A path too long for the row is clipped, and the part that is not
+        // drawn must not answer clicks.
+        if let Some(dir) = dir
+            && x + width <= limit
+        {
+            targets.push((Rect::new(x, area.y, width, 1), dir));
+        }
+        x += width;
+        spans.push(span);
+    }
+    (spans, targets)
+}
+
+/// Each step of `path` paired with the directory it stands for, root first.
+pub(super) fn breadcrumb(path: &Path) -> Vec<(String, PathBuf)> {
+    let mut dirs: Vec<&Path> = path.ancestors().collect();
+    dirs.reverse();
+    dirs.into_iter()
+        .map(|dir| {
+            let text = match dir.file_name() {
+                Some(name) => name.to_string_lossy().into_owned(),
+                // The root has no file name, so it prints whole: "C:\" or "/".
+                None => dir.display().to_string(),
+            };
+            (text, dir.to_path_buf())
+        })
+        .collect()
+}
+
+/// The path as spans, each paired with the directory it leads to.
+///
+/// The trailing segment is the one being looked at, so it is white and bold
+/// while the trail above it stays grey; a path that reads as one flat string
+/// is easy to overlook next to the mode tabs.
+pub(super) fn crumb_spans(path: &Path) -> Vec<(Span<'static>, Option<PathBuf>)> {
+    let crumbs = breadcrumb(path);
+    let last = crumbs.len().saturating_sub(1);
+    let mut spans: Vec<(Span<'static>, Option<PathBuf>)> = Vec::new();
+    for (index, (text, dir)) in crumbs.into_iter().enumerate() {
+        if index > 0
+            && !spans
+                .last()
+                .is_some_and(|(span, _)| span.content.ends_with(std::path::MAIN_SEPARATOR))
+        {
+            spans.push((
+                Span::styled(std::path::MAIN_SEPARATOR.to_string(), theme::TRAIL),
+                None,
+            ));
+        }
+        let style = if index == last {
+            theme::HERE_PATH
+        } else {
+            theme::TRAIL
+        };
+        spans.push((Span::styled(text, style), Some(dir)));
+    }
+    spans
+}
+
+/// A tab on the top border: a mode, and for browse which way it is drawn,
+/// true for the tree.
+pub(super) type Tab = (Mode, bool);
+
+/// Every search, then browse as columns and as a tree. The tree is a tab of
+/// its own so that it can be seen, and reached, without the key panel.
+pub(super) fn tabs() -> Vec<Tab> {
+    MODE_ORDER
+        .iter()
+        .filter(|m| !matches!(m, Mode::Recent | Mode::Favorites))
+        .map(|&m| (m, false))
+        .chain([(Mode::Browse, true)])
+        .collect()
+}
+
+pub(super) fn tab_label((mode, tree): Tab) -> &'static str {
+    if tree { "tree" } else { mode.label() }
+}
+
+/// What is drawn before a tab's label, after the one before it.
+///
+/// The two searches share a bracket and browse has its own: Shift-Tab steps
+/// within a bracket and Tab goes across, and four tabs in one row would read
+/// as four of the same kind.
+pub(super) fn tab_separator(tab: Tab) -> &'static str {
+    if tab == (Mode::Browse, false) {
+        "]  ["
+    } else {
+        "|"
+    }
+}
+
+/// Where each tab's label starts and ends, counted in columns from the first
+/// label. Drawing and clicking both go by it, so a click cannot land on a
+/// different tab from the one drawn there.
+pub(super) fn tab_offsets() -> Vec<(Tab, u16, u16)> {
+    let mut offsets = Vec::new();
+    let mut x = 0;
+    for (i, tab) in tabs().into_iter().enumerate() {
+        if i > 0 {
+            x += tab_separator(tab).len() as u16;
+        }
+        let end = x + tab_label(tab).len() as u16;
+        offsets.push((tab, x, end));
+        x = end;
+    }
+    offsets
+}
+
+/// The lists that open over the screen, as buttons after the tabs, each
+/// with its icon: the star the rows mark favorites with, and a clock for the
+/// recent places. They sit outside the brackets so they read
+/// as lists rather than as more tabs. Ctrl-S and Ctrl-R do the same from the
+/// keyboard. The icons are plain Unicode, so they show without a Nerd Font.
+pub(super) const PLACE_BUTTONS: [(Mode, &str, &str); 2] = [
+    (Mode::Favorites, "★ ", "favorites"),
+    (Mode::Recent, "◷ ", "recent"),
+];
+
+/// Where each button starts and ends, counted in columns from the first tab
+/// label, leaving out any that would run into the border's corner at `width`.
+/// Drawing and clicking both go by it. The buttons are the last thing on the
+/// border, so a narrow screen loses them and keeps the tabs.
+pub(super) fn place_buttons(width: u16) -> Vec<(Mode, u16, u16)> {
+    // After the closing bracket and a gap the width of the one between tabs.
+    let mut x = tab_offsets().last().map_or(0, |&(_, _, end)| end) + 3;
+    let mut buttons = Vec::new();
+    for (i, (mode, icon, label)) in PLACE_BUTTONS.into_iter().enumerate() {
+        if i > 0 {
+            x += 2;
+        }
+        let end = x + (icon.width() + label.width()) as u16;
+        // The first label sits at column 2 of the box, and the corner takes
+        // the last column.
+        if end + 3 > width {
+            break;
+        }
+        buttons.push((mode, x, end));
+        x = end;
+    }
+    buttons
+}
+
+/// The tabs, `[dirs|files]  [browse|tree]`, drawn on the top border with the
+/// one shown underlined, then the buttons for the lists of places with the
+/// open one underlined. Recent and favorites are not screens but lists that
+/// open over one, so they are buttons rather than tabs.
+pub(super) fn mode_tabs(shown: Tab, open: Option<Mode>, width: u16) -> Vec<Span<'static>> {
+    let mut header: Vec<Span> = vec![Span::styled("[", theme::HEADER)];
+    for (i, tab) in tabs().into_iter().enumerate() {
+        if i > 0 {
+            header.push(Span::styled(tab_separator(tab), theme::HEADER));
+        }
+        let style = if tab == shown {
+            theme::HEADER.add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+        } else {
+            theme::HEADER
+        };
+        header.push(Span::styled(tab_label(tab), style));
+    }
+    header.push(Span::styled("]", theme::HEADER));
+    for (mode, ..) in place_buttons(width) {
+        header.push(Span::styled("  ", theme::HEADER));
+        let (_, icon, label) = PLACE_BUTTONS
+            .into_iter()
+            .find(|&(m, ..)| m == mode)
+            .expect("a drawn button is one of the two");
+        let style = if open == Some(mode) {
+            theme::HEADER.add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+        } else {
+            theme::HEADER
+        };
+        header.push(Span::styled(icon, theme::HEADER));
+        header.push(Span::styled(label, style));
+    }
+    header.push(Span::styled(" ", theme::HEADER));
+    header
+}
