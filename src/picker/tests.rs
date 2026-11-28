@@ -19,7 +19,7 @@ use super::mouse::{Clicks, Hits, ListArea};
 use super::notice::{Notice, Tone};
 use super::render::{RowMarks, browse_row, footer_line, list_dir};
 use super::source::Source;
-use super::tree_view::spread_marks;
+use super::tree_view::{TreeView, spread_marks};
 use super::{
     Action, Nav, Picker, TICK_MS, browse_reveal, first_search, mode_index, next_search,
     opening_screen,
@@ -90,16 +90,7 @@ fn test_picker(root: PathBuf, mode: Mode) -> Picker {
         menu: None,
         naming: None,
         keys: None,
-        tree_view: false,
-        tree: None,
-        tree_query: String::new(),
-        tree_search: None,
-        tree_search_root: PathBuf::new(),
-        found: None,
-        found_keep: false,
-        found_marks: HashMap::new(),
-        tree_rows: 20,
-        tree_dirs: HashMap::new(),
+        tree_view: TreeView::default(),
         places: None,
         places_query: String::new(),
         browser_root: PathBuf::new(),
@@ -755,15 +746,16 @@ fn going_back_in_history_during_a_tree_search_shows_the_new_folder() {
     std::fs::write(root.join("a/gauge.rs"), "").unwrap();
     let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
     let mut picker = test_picker(root.join("a"), Mode::Browse);
-    picker.tree_view = true;
+    picker.tree_view.shown = true;
     // Move up, so that there is somewhere to go back to, then search.
     picker.tree().selected = 0;
     picker.handle_key(key(KeyCode::Left));
     assert_eq!(picker.tree().root, root);
     picker.handle_key(key(KeyCode::Char('g')));
-    picker.tree_search.as_mut().unwrap().finish_scan();
+    picker.tree_view.search.as_mut().unwrap().finish_scan();
     while picker
-        .tree_search
+        .tree_view
+        .search
         .as_mut()
         .unwrap()
         .matcher
@@ -771,7 +763,7 @@ fn going_back_in_history_during_a_tree_search_shows_the_new_folder() {
         .running
     {}
     picker.rebuild_found();
-    assert!(picker.found.is_some());
+    assert!(picker.tree_view.found.is_some());
 
     // Ctrl-Left: back to a. The next pass of the run loop ticks the
     // search before drawing, as run_tui does.
@@ -779,10 +771,10 @@ fn going_back_in_history_during_a_tree_search_shows_the_new_folder() {
     picker.tick_tree_search();
     assert_eq!(picker.browser().cwd, root.join("a"));
     assert!(
-        picker.found.is_none(),
+        picker.tree_view.found.is_none(),
         "the search of another folder is over"
     );
-    assert!(picker.tree_query.is_empty());
+    assert!(picker.tree_view.query.is_empty());
     let labels: Vec<&str> = picker
         .tree()
         .nodes()
@@ -801,13 +793,14 @@ fn a_double_click_on_a_match_leaves_the_search_as_right_does() {
     std::fs::write(root.join("src/ui/gauge.rs"), "").unwrap();
     std::fs::write(root.join("src/other.rs"), "").unwrap();
     let mut picker = test_picker(root.clone(), Mode::Browse);
-    picker.tree_view = true;
+    picker.tree_view.shown = true;
     for c in "src".chars() {
         picker.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
     }
-    picker.tree_search.as_mut().unwrap().finish_scan();
+    picker.tree_view.search.as_mut().unwrap().finish_scan();
     while picker
-        .tree_search
+        .tree_view
+        .search
         .as_mut()
         .unwrap()
         .matcher
@@ -821,6 +814,7 @@ fn a_double_click_on_a_match_leaves_the_search_as_right_does() {
         .unwrap();
     let ListArea { area, first, .. } = picker.hits.rows;
     let row = picker
+        .tree_view
         .found
         .as_ref()
         .unwrap()
@@ -838,8 +832,8 @@ fn a_double_click_on_a_match_leaves_the_search_as_right_does() {
     picker.handle_mouse(click);
     // Not a folder read into the list of matches, where what it holds
     // would pass for matches: the tree of folders, opened to src.
-    assert!(picker.found.is_none(), "still in the search");
-    assert!(picker.tree_query.is_empty());
+    assert!(picker.tree_view.found.is_none(), "still in the search");
+    assert!(picker.tree_view.query.is_empty());
     assert_eq!(picker.selected_path(), Some(root.join("src")));
     drop(picker);
     crate::testing::remove_tree(&root);
@@ -1076,9 +1070,10 @@ fn a_search_after_the_tree_moves_up_covers_the_new_top() {
     std::fs::write(root.join("b/openssl.h"), "").unwrap();
     let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
     let settle = |picker: &mut Picker| {
-        picker.tree_search.as_mut().unwrap().finish_scan();
+        picker.tree_view.search.as_mut().unwrap().finish_scan();
         while picker
-            .tree_search
+            .tree_view
+            .search
             .as_mut()
             .unwrap()
             .matcher
@@ -1090,7 +1085,7 @@ fn a_search_after_the_tree_moves_up_covers_the_new_top() {
 
     // A search in a, cleared, keeps its scan of a for the next query.
     let mut picker = test_picker(root.join("a"), Mode::Browse);
-    picker.tree_view = true;
+    picker.tree_view.shown = true;
     picker.handle_key(key(KeyCode::Char('x')));
     settle(&mut picker);
     picker.handle_key(key(KeyCode::Esc));
@@ -1122,9 +1117,10 @@ fn typing_in_the_tree_searches_everything_under_it() {
     std::fs::write(root.join("docs/notes.md"), "").unwrap();
     let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
     let settle = |picker: &mut Picker| {
-        picker.tree_search.as_mut().unwrap().finish_scan();
+        picker.tree_view.search.as_mut().unwrap().finish_scan();
         while picker
-            .tree_search
+            .tree_view
+            .search
             .as_mut()
             .unwrap()
             .matcher
@@ -1135,14 +1131,14 @@ fn typing_in_the_tree_searches_everything_under_it() {
     };
 
     let mut picker = test_picker(root.clone(), Mode::Browse);
-    picker.tree_view = true;
+    picker.tree_view.shown = true;
     for c in "gauge".chars() {
         picker.handle_key(key(c));
     }
     settle(&mut picker);
     // The match is shown under its folders, which are dimmed, and is
     // selected; Enter goes to the folder holding it.
-    let found = picker.found.as_ref().unwrap();
+    let found = picker.tree_view.found.as_ref().unwrap();
     let shown: Vec<(PathBuf, bool)> = found
         .nodes()
         .iter()
@@ -1161,7 +1157,7 @@ fn typing_in_the_tree_searches_everything_under_it() {
     assert_eq!(picker.selected_path(), Some(deep.join("gauge.rs")));
     // The letters that matched are coloured in its name, as in the lists.
     assert_eq!(
-        picker.found_marks.get(&deep.join("gauge.rs")),
+        picker.tree_view.marks.get(&deep.join("gauge.rs")),
         Some(&vec![0, 1, 2, 3, 4])
     );
     let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(100, 14)).unwrap();
@@ -1191,8 +1187,8 @@ fn typing_in_the_tree_searches_everything_under_it() {
 
     // Right leaves the search for the tree of folders, opened down to it.
     picker.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
-    assert!(picker.found.is_none());
-    assert!(picker.tree_query.is_empty());
+    assert!(picker.tree_view.found.is_none());
+    assert!(picker.tree_view.query.is_empty());
     assert_eq!(picker.selected_path(), Some(deep.join("gauge.rs")));
     assert!(
         picker
@@ -1209,10 +1205,10 @@ fn typing_in_the_tree_searches_everything_under_it() {
     settle(&mut picker);
     assert_eq!(picker.selected_path(), Some(root.join("docs/notes.md")));
     picker.handle_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
-    assert_eq!(picker.tree_query, "note");
+    assert_eq!(picker.tree_view.query, "note");
     picker.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-    assert!(picker.tree_query.is_empty());
-    assert!(picker.found.is_none());
+    assert!(picker.tree_view.query.is_empty());
+    assert!(picker.tree_view.found.is_none());
     drop(picker);
     crate::testing::remove_tree(&root);
 }
@@ -1582,7 +1578,7 @@ fn browse_sits_apart_from_the_searches_and_each_tab_takes_its_own_clicks() {
         let at = find(&top_row(&mut picker), "browse");
         click(&mut picker, at);
         assert_eq!(picker.mode, Mode::Browse);
-        assert!(!picker.tree_view, "browse from the tree");
+        assert!(!picker.tree_view.shown, "browse from the tree");
     }
 
     // From a search, browse is columns even if the tree was used last.
@@ -1594,7 +1590,7 @@ fn browse_sits_apart_from_the_searches_and_each_tab_takes_its_own_clicks() {
     assert_eq!(picker.mode, Mode::Dirs);
     let at = find(&top_row(&mut picker), "browse");
     click(&mut picker, at);
-    assert!(picker.mode == Mode::Browse && !picker.tree_view);
+    assert!(picker.mode == Mode::Browse && !picker.tree_view.shown);
 
     crate::testing::remove_tree(&root);
 }
@@ -2122,7 +2118,7 @@ fn the_tree_says_why_a_network_folder_was_not_searched() {
     let root = crate::testing::temp_dir().join(format!("tadoru-treenet-{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
     let mut picker = test_picker(root.clone(), Mode::Browse);
-    picker.tree_view = true;
+    picker.tree_view.shown = true;
     picker.tree();
     // A search already started on a share, which is refused before the
     // server is contacted.
@@ -2133,8 +2129,8 @@ fn the_tree_says_why_a_network_folder_was_not_searched() {
         0,
     );
     source.finish_scan();
-    picker.tree_search = Some(source);
-    picker.tree_query = "notes".into();
+    picker.tree_view.search = Some(source);
+    picker.tree_view.query = "notes".into();
     picker.tick_tree_search();
     let mut terminal = Terminal::new(TestBackend::new(160, 12)).unwrap();
     terminal
@@ -2786,7 +2782,7 @@ fn tab_goes_between_the_search_and_browse() {
     assert!(picker.in_tree(), "Shift-Tab did not open the tree");
     assert!(hints(&mut picker).contains("S-Tab: browse"));
     picker.handle_key(back_tab);
-    assert!(picker.mode == Mode::Browse && !picker.tree_view);
+    assert!(picker.mode == Mode::Browse && !picker.tree_view.shown);
     // Tab still goes back to the search, from either.
     picker.handle_key(tab);
     assert_eq!(picker.mode, Mode::Dirs);

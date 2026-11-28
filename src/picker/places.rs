@@ -58,7 +58,7 @@ impl Picker {
         self.places = None;
         if self.mode == Mode::Browse {
             self.browser().reveal(path);
-            if self.tree_view {
+            if self.tree_view.shown {
                 self.tree().reveal(path);
             }
             self.preview = None;

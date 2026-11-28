@@ -12,7 +12,6 @@ mod source;
 mod terminal;
 mod tree_view;
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -25,6 +24,7 @@ use self::mouse::{Clicks, Hits};
 use self::notice::Notice;
 use self::source::Source;
 use self::terminal::{ActionScreen, TerminalGuard, wait_for_return};
+use self::tree_view::TreeView;
 use crate::browse::Browser;
 use crate::config::Config;
 use crate::scan::Entry;
@@ -50,37 +50,8 @@ struct Picker {
     sources: [Option<Source>; MODE_ORDER.len()],
     /// State of browse mode, created when the mode is first shown.
     browser: Option<Browser>,
-    /// Whether browse is drawn as a tree rather than in columns. Kept while
-    /// in a search, so Tab comes back to the layout left.
-    tree_view: bool,
-    /// The tree, rooted where browse is. Built when first drawn and again
-    /// whenever browse has moved somewhere else.
-    tree: Option<crate::tree::Tree>,
-    /// What is typed in the tree, which searches everything under its root.
-    tree_query: String,
-    /// The scan behind that search: folders and files under the tree's root,
-    /// started at the first letter typed.
-    tree_search: Option<Source>,
-    /// The folder that scan walked. The tree's root can move without the
-    /// tree being built again, as Left on its top line does, and a scan of
-    /// the old root must not answer for the new one.
-    tree_search_root: PathBuf,
-    /// The best matches of that search, under their folders. Shown instead
-    /// of the tree while something is typed.
-    found: Option<crate::tree::Tree>,
-    /// Whether the row selected in `found` is kept when it is built again as
-    /// more matches arrive: only once the reader has moved it. Until then the
-    /// best match so far is selected, and a new query starts over.
-    found_keep: bool,
-    /// The matched characters of each row in `found`, as char positions in
-    /// its name.
-    found_marks: HashMap<PathBuf, Vec<u32>>,
-    /// Rows the tree had on screen last time, so a search collects about as
-    /// many matches as can be shown.
-    tree_rows: usize,
-    /// Whether each path shown by the search is a folder, so it is asked of
-    /// the disk once rather than on every rebuild.
-    tree_dirs: HashMap<PathBuf, bool>,
+    /// Browse drawn as a tree, and the search typed into it.
+    tree_view: TreeView,
     /// The scan root browse was last lined up with.
     ///
     /// Browse keeps where it was, so flipping between it and a search stays
@@ -198,16 +169,7 @@ pub fn run(args: PickArgs, root: PathBuf, config: Config) -> Result<Option<PathB
         menu: None,
         naming: None,
         keys: None,
-        tree_view: false,
-        tree: None,
-        tree_query: String::new(),
-        tree_search: None,
-        tree_search_root: PathBuf::new(),
-        found: None,
-        found_keep: false,
-        found_marks: HashMap::new(),
-        tree_rows: 20,
-        tree_dirs: HashMap::new(),
+        tree_view: TreeView::default(),
         places: None,
         places_query: String::new(),
         hits: Hits::default(),
@@ -372,15 +334,15 @@ impl Picker {
         if mode != Mode::Browse {
             self.switch_to(mode);
         } else if self.mode == Mode::Browse {
-            if self.tree_view != tree {
+            if self.tree_view.shown != tree {
                 self.toggle_tree();
             }
         } else if tree {
             self.toggle_tree();
         } else {
-            self.end_tree_search();
-            self.tree = None;
-            self.tree_view = false;
+            self.tree_view.discard();
+            self.tree_view.shown = false;
+
             self.switch_to(Mode::Browse);
         }
     }
@@ -700,7 +662,7 @@ impl Picker {
                         continue;
                     }
                     if self.mode == Mode::Browse {
-                        let target = if self.tree_view {
+                        let target = if self.tree_view.shown {
                             self.shown_tree().target()
                         } else {
                             self.browser().target()
@@ -810,7 +772,7 @@ impl Picker {
         }
         match nav {
             Nav::Up => {
-                if self.tree_view {
+                if self.tree_view.shown {
                     self.tree().selected = 0;
                     self.tree_left();
                 } else {

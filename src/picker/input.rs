@@ -178,7 +178,7 @@ impl Picker {
             }
             (KeyCode::Esc, _) => {
                 let has_filter = if self.in_tree() {
-                    !self.tree_query.is_empty()
+                    !self.tree_view.query.is_empty()
                 } else if self.mode == Mode::Browse {
                     !self.browser().filter.is_empty()
                 } else {
@@ -297,7 +297,7 @@ impl Picker {
     }
 
     pub(super) fn handle_browse_key(&mut self, key: KeyEvent) -> Action {
-        if self.tree_view {
+        if self.tree_view.shown {
             return self.handle_tree_key(key);
         }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);

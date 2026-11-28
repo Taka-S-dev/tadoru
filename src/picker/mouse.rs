@@ -365,7 +365,7 @@ impl Picker {
     fn select_row(&mut self, row: usize) {
         if self.in_tree() {
             self.shown_tree().selected = row;
-            self.found_keep = self.found.is_some();
+            self.tree_view.keep = self.tree_view.searching();
         } else if self.mode == Mode::Browse {
             self.browser().selected = row;
         } else {
@@ -395,7 +395,7 @@ impl Picker {
             // matches, where what it holds would pass for matches; so there a
             // double click leaves the search, as Right does. Otherwise it
             // opens or closes the folder, as in a file tree side panel.
-            if self.found.is_some() {
+            if self.tree_view.searching() {
                 self.leave_tree_search();
             } else {
                 self.tree().toggle();
