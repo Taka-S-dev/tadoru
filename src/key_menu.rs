@@ -1,12 +1,13 @@
 //! What the picker can do, one plain letter each, in a panel that opens on
-//! Ctrl-Space.
+//! Ctrl-Space or F1.
 //!
 //! The key hints on the bottom border are cut to what fits, so on a narrow
 //! terminal most keys do not appear in them, and `?` cannot ask for help
 //! because it is typed into the filter. Here every key is listed beside the
 //! shortcut that does the same without the panel, which is how the shortcuts
-//! get learned. Only Ctrl-Space itself has to reach tadoru: a terminal that
-//! keeps a shortcut for itself does not take the letter away as well.
+//! get learned. Only Ctrl-Space or F1 has to reach tadoru: a terminal that
+//! keeps a shortcut for itself does not take the letter away as well, and
+//! F1 is there for an input method that takes Ctrl-Space.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Constraint, Layout, Position, Rect};
@@ -154,8 +155,11 @@ impl KeyMenu {
     pub fn handle(&mut self, key: KeyEvent) -> Decision {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match (key.code, ctrl) {
-            // Ctrl-Space closes what it opened.
-            (KeyCode::Esc, _) | (KeyCode::Char('c' | ' '), true) | (KeyCode::Null, _) => {
+            // Ctrl-Space or F1 closes what it opened.
+            (KeyCode::Esc, _)
+            | (KeyCode::Char('c' | ' '), true)
+            | (KeyCode::Null, _)
+            | (KeyCode::F(1), _) => {
                 Decision::Close
             }
             (KeyCode::Enter, _) => Decision::Run(self.entries[self.selected].command),
@@ -281,7 +285,7 @@ mod tests {
     }
 
     #[test]
-    fn a_plain_letter_runs_its_row_and_esc_or_ctrl_space_closes() {
+    fn a_plain_letter_runs_its_row_and_esc_ctrl_space_or_f1_closes() {
         let mut menu = KeyMenu::new(Mode::Dirs, false);
         assert!(matches!(
             menu.handle(key('s')),
@@ -304,6 +308,7 @@ mod tests {
         for close in [
             KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
             KeyEvent::new(KeyCode::Char(' '), KeyModifiers::CONTROL),
+            KeyEvent::new(KeyCode::F(1), KeyModifiers::NONE),
         ] {
             assert!(matches!(menu.handle(close), Decision::Close));
         }

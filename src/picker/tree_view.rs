@@ -421,7 +421,7 @@ impl Picker {
         let hints = [
             &tab,
             "S-Tab: browse",
-            "^Space: keys",
+            "^Space/F1: keys",
             "Enter: cd",
             "Right: open",
             "Left: close",

@@ -380,7 +380,7 @@ impl Picker {
         let shift_tab = format!("S-Tab: {}", next_search(mode).label());
         let hints = [
             "Tab: browse",
-            "^Space: keys",
+            "^Space/F1: keys",
             &shift_tab,
             "Enter: cd",
             "Right: browse it",
@@ -524,7 +524,7 @@ impl Picker {
         let hints = [
             &tab,
             "S-Tab: tree",
-            "^Space: keys",
+            "^Space/F1: keys",
             "Enter: cd",
             "Left: up",
             "Right: enter",

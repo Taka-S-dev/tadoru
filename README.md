@@ -99,7 +99,7 @@ Esc clears the filter, and pressed again on an empty filter it quits. Ctrl-C alw
 
 | Key | What it does |
 |---|---|
-| Ctrl-Space | Open the list of keys. A plain letter there runs one, such as `s` for favorites; Esc closes it |
+| Ctrl-Space / F1 | Open the list of keys. A plain letter there runs one, such as `s` for favorites; Esc closes it. F1 is for when an input method takes Ctrl-Space |
 | Tab | Go between the search and browse, back to the search used last |
 | Shift-Tab | Go between dirs and files. In browse, switch between the columns and a tree whose folders open in place and where typing searches everything below |
 | Ctrl-D / Ctrl-F | Go straight to dirs or files |

@@ -152,7 +152,7 @@ there. `popd` comes back to where you were and frees the letter.
 
 ## The list of keys
 
-**Ctrl-Space** opens a panel at the bottom right that lists what tadoru can do, one row each:
+**Ctrl-Space** or **F1** opens a panel at the bottom right that lists what tadoru can do, one row each:
 
 ```text
 d → dirs                           ^D
@@ -162,14 +162,14 @@ l → Go into the selection       Right
 ```
 
 Press the letter at the left to run a row; nothing needs holding down with it. The arrow keys and
-Enter, or a click, work too, and Esc, Ctrl-Space again or a click outside closes the panel without
+Enter, or a click, work too, and Esc, Ctrl-Space or F1 again, or a click outside closes the panel without
 doing anything. The tabs come first and the panel opens on the one you are on. At the right of each
 row is the shortcut that does the same with the panel closed, so the panel is also where the
 shortcuts are looked up: the key hints on the bottom border only show as many as fit.
 
-Only Ctrl-Space itself has to get through the terminal. If the terminal keeps one of the shortcuts
+Only Ctrl-Space or F1 has to get through the terminal. If the terminal keeps one of the shortcuts
 for itself, the letter in the panel still works. Where Ctrl-Space is taken, by an input method for
-example, the shortcuts and the mouse are what is left.
+example, F1 opens the same panel.
 
 Ctrl-J, Ctrl-K, Ctrl-H and Ctrl-L are the arrows, as in Vim: down, up, left and right, on every
 screen. So Ctrl-H goes up a level in browse and the tree, and widens a search by a level. Backspace

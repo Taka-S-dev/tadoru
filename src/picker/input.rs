@@ -32,6 +32,15 @@ fn ctrl_letter(key: &KeyEvent) -> Option<char> {
     }
 }
 
+/// Whether the key opens the panel of keys: Ctrl-Space, which some terminals
+/// send as a bare NUL, or F1, for where an input method takes Ctrl-Space to
+/// switch languages and it never arrives.
+pub(super) fn opens_keys(key: &KeyEvent) -> bool {
+    key.code == KeyCode::Null
+        || key.code == KeyCode::F(1)
+        || (key.code == KeyCode::Char(' ') && key.modifiers == KeyModifiers::CONTROL)
+}
+
 impl Picker {
     /// Backspace deleted a letter: for a while, a press on the empty filter
     /// clears rather than climbs.
@@ -135,10 +144,7 @@ impl Picker {
     /// Keys that do the same on every screen. None for a key they leave to
     /// the screen.
     fn handle_shared_key(&mut self, key: KeyEvent) -> Option<Outcome> {
-        // Some terminals send Ctrl-Space as a bare NUL.
-        if key.code == KeyCode::Null
-            || (key.code == KeyCode::Char(' ') && key.modifiers == KeyModifiers::CONTROL)
-        {
+        if opens_keys(&key) {
             self.keys = Some(crate::key_menu::KeyMenu::new(self.mode, self.in_tree()));
             return Some(Outcome::Continue);
         }

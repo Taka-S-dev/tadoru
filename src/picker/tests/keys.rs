@@ -145,6 +145,29 @@ fn ctrl_space_opens_the_keys_and_a_plain_letter_runs_one() {
 }
 
 #[test]
+fn f1_opens_and_closes_the_keys_on_every_screen() {
+    let root = crate::testing::temp_dir().join(format!("tadoru-f1-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("child")).unwrap();
+    let f1 = KeyEvent::new(KeyCode::F(1), KeyModifiers::NONE);
+    // An input method may take Ctrl-Space, so F1 does the same everywhere.
+    for (mode, tree) in [
+        (Mode::Dirs, false),
+        (Mode::Files, false),
+        (Mode::Browse, false),
+        (Mode::Browse, true),
+    ] {
+        let mut picker = test_picker(root.clone(), mode);
+        picker.tree_view.shown = tree;
+        picker.handle_key(f1);
+        assert!(picker.keys.is_some(), "{mode:?} tree={tree}");
+        picker.handle_key(f1);
+        assert!(picker.keys.is_none(), "{mode:?} tree={tree}");
+        assert_eq!(picker.mode, mode);
+    }
+    crate::testing::remove_tree(&root);
+}
+
+#[test]
 fn ctrl_with_a_letter_goes_straight_to_that_search() {
     let root = crate::testing::temp_dir().join(format!("tadoru-jump-{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();

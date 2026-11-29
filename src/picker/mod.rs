@@ -79,7 +79,7 @@ struct Picker {
     /// The folder whose favorite is being named, and the name typed so far,
     /// while the name prompt is open.
     naming: Option<(PathBuf, String)>,
-    /// The panel of keys that Ctrl-Space opens.
+    /// The panel of keys that Ctrl-Space or F1 opens.
     keys: Option<crate::key_menu::KeyMenu>,
     /// The list of places open over the screen, recent or favorites, and
     /// what is typed into it. Its source is the one kept for that mode.
