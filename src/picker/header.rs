@@ -39,8 +39,9 @@ pub(super) fn nav_buttons(
     (spans, targets, x + 1)
 }
 
-/// The scan root as a breadcrumb, paired with where each step above the
-/// current one can be clicked. The last segment is bold, so the folder a
+/// A folder as a breadcrumb: the scan root in a search, the folder shown in
+/// browse and the tree. Paired with where each step above the current one
+/// can be clicked. The last segment is bold, so the folder a
 /// search covers can be found in the header at a glance.
 pub(super) fn search_location(
     path: &Path,
@@ -144,8 +145,8 @@ pub(super) fn tab_separator(tab: Tab) -> &'static str {
 }
 
 /// Where each tab's label starts and ends, counted in columns from the first
-/// label. Drawing and clicking both go by it, so a click cannot land on a
-/// different tab from the one drawn there.
+/// label. Clicking goes by it; `mode_tabs` lays the labels out the same way,
+/// and the tests of clicks on the tabs keep the two in step.
 pub(super) fn tab_offsets() -> Vec<(Tab, u16, u16)> {
     let mut offsets = Vec::new();
     let mut x = 0;

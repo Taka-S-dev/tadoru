@@ -1,4 +1,4 @@
-//! Keys, other than those of the panels that float over the screen.
+//! Keys: which part of the picker takes a key, and what each screen does with it.
 
 use std::time::{Duration, Instant};
 
@@ -308,7 +308,6 @@ impl Picker {
             (KeyCode::Down, _) | (KeyCode::Char('j'), true) => b.move_selection(1),
             (KeyCode::PageUp, _) => b.move_selection(-PAGE),
             (KeyCode::PageDown, _) => b.move_selection(PAGE),
-
             (KeyCode::Char('u'), true) => b.set_filter(""),
             (KeyCode::Char(c), false) if crate::keys::is_typed_text(&key) => {
                 let mut filter = b.filter.clone();

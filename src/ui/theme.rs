@@ -1,6 +1,7 @@
 //! Colours, from fzf's default dark theme by 256-colour index, so the picker
 //! looks like the fzf-based commands it replaces. The floating panels share
-//! them, so a change of colour is made in one place.
+//! them, so a change of colour is made in one place. The colours of the file
+//! icons and the favorite star stay with the icons, in `icons.rs`.
 
 use ratatui::style::{Color, Modifier, Style};
 

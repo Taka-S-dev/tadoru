@@ -48,8 +48,9 @@ impl ListArea {
 }
 
 /// Where the last frame put what can be clicked. Drawing records it, so a
-/// click is tested against what is on screen rather than against a layout
-/// worked out a second time.
+/// click is tested against what is on screen. The tabs and the buttons after
+/// them are the exception: their places within the header are worked out
+/// again from `header.rs`, and only where the header starts is recorded.
 #[derive(Default)]
 pub(super) struct Hits {
     /// The rows of the list being worked in.

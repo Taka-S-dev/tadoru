@@ -333,7 +333,6 @@ impl Picker {
         } else {
             self.tree_view.discard();
             self.tree_view.shown = false;
-
             self.switch_to(Mode::Browse);
         }
     }

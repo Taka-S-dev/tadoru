@@ -13,7 +13,8 @@ use ratatui::{Terminal, TerminalOptions, Viewport};
 use super::Error;
 
 /// The picker draws on stderr so stdout stays clean for the selected path.
-/// Keep command output separate from the inline picker and shell history.
+/// Keep command output on a screen of its own, apart from the picker and the
+/// shell history.
 pub(super) struct ActionScreen;
 
 impl ActionScreen {

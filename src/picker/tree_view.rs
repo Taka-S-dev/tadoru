@@ -14,7 +14,6 @@ use super::input::PAGE;
 use super::mouse::ListArea;
 use super::render::{RowMarks, draw_info, draw_prompt, with_preview};
 use super::source::{Source, TICK_MS, match_positions};
-
 use super::{Outcome, Picker};
 use crate::tree::Tree;
 use crate::ui::list::{match_spans, scroll_window};
@@ -220,7 +219,6 @@ impl Picker {
         for item in (0..take).filter_map(|n| snapshot.get_matched_item(n)) {
             match_positions(pattern, &item, &mut self.highlighter, &mut indices);
             let path = item.data.path();
-
             spread_marks(&path, &item.data.display, &indices, &mut marks);
             paths.push(path);
         }

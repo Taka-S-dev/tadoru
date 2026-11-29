@@ -167,8 +167,8 @@ mod tests {
         assert_eq!(first, 1);
 
         // Now at the bottom of the window. Walking back up must bring the
-        // cursor up the screen, not drag the rows with it, which is what
-        // recomputing the start from the selection alone used to do.
+        // cursor up the screen, not drag the rows with it: the start is kept
+        // from the last frame, not recomputed from the selection.
         let mut selected = height;
         for step in 1..height {
             selected -= 1;
