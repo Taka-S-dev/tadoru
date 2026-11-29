@@ -16,7 +16,7 @@ use super::source::match_positions;
 use super::{Picker, mode_index, next_search};
 use crate::browse::{self, Browser};
 use crate::ui::list::{centred_scroll, draw_scroll_thumb, highlight_line, scroll_window};
-use crate::ui::text::fit;
+use crate::ui::text::{cut_middle, fit, keep_the_end, tail};
 use crate::ui::theme;
 use crate::{Mode, icons};
 
@@ -106,13 +106,16 @@ pub(super) fn fit_hints(hints: &[&str], width: usize) -> String {
 ///
 /// A notice is drawn in its own colour so it cannot be mistaken for the hints
 /// that are always there, and failures are marked apart from confirmations.
-pub(super) fn footer_line(notice: &Notice, hints: &str) -> Line<'static> {
+/// One too long for the `width` columns of the border loses its middle, as
+/// its start says what happened and its end says why.
+pub(super) fn footer_line(notice: &Notice, hints: &str, width: usize) -> Line<'static> {
     match (notice.text(), notice.tone()) {
         (Some(text), Some(tone)) => {
             let style = match tone {
                 Tone::Info => theme::NOTICE,
                 Tone::Problem => theme::NOTICE_BAD,
             };
+            let text = cut_middle(text, width.saturating_sub(2));
             Line::from(Span::styled(format!(" {text} "), style)).right_aligned()
         }
         _ => Line::from(Span::styled(hints.to_string(), theme::BORDER)).right_aligned(),
@@ -222,6 +225,7 @@ impl Picker {
             .title_bottom(footer_line(
                 &self.notice,
                 &fit_hints(hints, area.width.saturating_sub(2) as usize),
+                area.width.saturating_sub(2) as usize,
             ));
         let inner = block.inner(area);
         frame.render_widget(block, area);
@@ -429,13 +433,17 @@ impl Picker {
             .map(|(idx, item)| {
                 match_positions(pattern, &item, &mut self.highlighter, &mut indices);
                 let current = idx == selected;
-                let mut line = highlight_line(current, &item.data.display, &indices);
                 let marks = RowMarks {
                     icons: self.config.icons,
                     favorite: self.pinned.contains(&item.data.output_path(mode)),
                     inside: false,
                 };
                 let icon = marks.prefix(&item.data.display, mode != Mode::Files);
+                // The name at the end is what tells the rows apart, so a
+                // path too long for the row loses its start instead.
+                let room = (rows_area.width as usize).saturating_sub(2 + icon.width());
+                let (shown, hits) = keep_the_end(&item.data.display, &indices, room);
+                let mut line = highlight_line(current, &shown, &hits);
                 if !icon.is_empty() {
                     line.spans.insert(1, icons::span(icon));
                 }
@@ -700,7 +708,10 @@ impl Picker {
             Some(d) => {
                 let shown = d.strip_prefix(&self.root).unwrap_or(d);
                 let shown = shown.display().to_string();
-                format!(" {} ", if shown.is_empty() { "." } else { &shown })
+                let shown = if shown.is_empty() { "." } else { &shown };
+                // Cut from the start like the rows, so the folder being
+                // listed is the part of the title that stays.
+                format!(" {} ", tail(shown, area.width.saturating_sub(4) as usize))
             }
             None => String::new(),
         };
@@ -887,7 +898,7 @@ mod tests {
         let style_of = |line: &Line<'static>| line.spans[0].style;
 
         // With nothing to say the bar is furniture, drawn like the border.
-        let idle = footer_line(&Notice::default(), HINTS);
+        let idle = footer_line(&Notice::default(), HINTS, 80);
         assert_eq!(style_of(&idle), theme::BORDER);
         assert_eq!(idle.spans[0].content, HINTS);
 
@@ -895,13 +906,16 @@ mod tests {
         // more of it and goes unnoticed.
         let mut notice = Notice::default();
         notice.flash("Opened: report.xlsx".into());
-        let done = footer_line(&notice, HINTS);
+        let done = footer_line(&notice, HINTS, 80);
         assert_eq!(style_of(&done), theme::NOTICE);
         assert_ne!(style_of(&done), theme::BORDER);
 
         // A failure is marked apart from a confirmation again.
         notice.problem("Cannot open x: denied".into());
-        assert_eq!(style_of(&footer_line(&notice, HINTS)), theme::NOTICE_BAD);
+        assert_eq!(
+            style_of(&footer_line(&notice, HINTS, 80)),
+            theme::NOTICE_BAD
+        );
     }
 
     #[test]

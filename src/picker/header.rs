@@ -10,6 +10,7 @@ use unicode_width::UnicodeWidthStr;
 
 use super::{MODE_ORDER, Nav};
 use crate::Mode;
+use crate::ui::text::tail;
 use crate::ui::theme;
 
 /// The three buttons, greyed out where there is nowhere to go.
@@ -40,23 +41,34 @@ pub(super) fn nav_buttons(
 }
 
 /// A folder as a breadcrumb: the scan root in a search, the folder shown in
-/// browse and the tree. Paired with where each step above the current one
-/// can be clicked. The last segment is bold, so the folder a
-/// search covers can be found in the header at a glance.
+/// browse and the tree. Paired with where each step drawn can be clicked.
+/// The last segment is bold, so the folder a search covers can be found in
+/// the header at a glance.
+///
+/// A path too long for the row keeps its drive and as many steps from the
+/// end as fit, with an ellipsis for the steps between: the folder in view is
+/// the one the row is there to show, so it is the last to go.
 pub(super) fn search_location(
     path: &Path,
     area: Rect,
 ) -> (Vec<Span<'static>>, Vec<(Rect, PathBuf)>) {
-    let limit = area.x + area.width;
+    let limit = area.width as usize;
+    let crumbs = crumb_spans(path);
+    let whole: usize = crumbs.iter().map(|(span, _)| span.content.width()).sum();
+    let shown = if whole <= limit {
+        crumbs
+    } else {
+        shortened(crumbs, limit)
+    };
     let mut x = area.x;
     let mut spans = Vec::new();
     let mut targets = Vec::new();
-    for (span, dir) in crumb_spans(path) {
+    for (span, dir) in shown {
         let width = span.content.width() as u16;
-        // A path too long for the row is clipped, and the part that is not
-        // drawn must not answer clicks.
+        // Whatever still runs past the row is clipped, and the part that is
+        // not drawn must not answer clicks.
         if let Some(dir) = dir
-            && x + width <= limit
+            && x + width <= area.right()
         {
             targets.push((Rect::new(x, area.y, width, 1), dir));
         }
@@ -64,6 +76,45 @@ pub(super) fn search_location(
         spans.push(span);
     }
     (spans, targets)
+}
+
+/// `crumbs`, too wide for `limit` columns, as the root, an ellipsis and the
+/// longest run of trailing steps that fits. When not even the last step fits
+/// beside the root, the last step alone, cut from its start.
+fn shortened(
+    mut crumbs: Vec<(Span<'static>, Option<PathBuf>)>,
+    limit: usize,
+) -> Vec<(Span<'static>, Option<PathBuf>)> {
+    let separator = std::path::MAIN_SEPARATOR.to_string();
+    let mut lead = vec![crumbs[0].clone()];
+    if !crumbs[0].0.content.ends_with(std::path::MAIN_SEPARATOR) {
+        lead.push((Span::styled(separator.clone(), theme::TRAIL), None));
+    }
+    lead.push((Span::styled("…", theme::TRAIL), None));
+    lead.push((Span::styled(separator, theme::TRAIL), None));
+    let lead_width: usize = lead.iter().map(|(span, _)| span.content.width()).sum();
+    let mut kept = 0;
+    let mut used = lead_width;
+    for (span, _) in crumbs.iter().skip(1).rev() {
+        let width = span.content.width();
+        if used + width > limit {
+            break;
+        }
+        used += width;
+        kept += 1;
+    }
+    // The lead already ends in a separator, so the run starts on a step.
+    let mut start = crumbs.len() - kept;
+    while start < crumbs.len() && crumbs[start].1.is_none() {
+        start += 1;
+    }
+    if start >= crumbs.len() {
+        let (span, dir) = crumbs.pop().expect("a path has at least one step");
+        let cut = tail(&span.content, limit);
+        return vec![(Span::styled(cut, span.style), dir)];
+    }
+    lead.extend(crumbs.drain(start..));
+    lead
 }
 
 /// Each step of `path` paired with the directory it stands for, root first.

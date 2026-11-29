@@ -1,5 +1,6 @@
-//! Fitting text into a number of terminal columns. Widths are display widths,
-//! so a Japanese name is never cut through the middle of a cell.
+//! Fitting text into a number of terminal columns: cut at the end, at the
+//! start, or in the middle. Widths are display widths, so a Japanese name is
+//! never cut through the middle of a cell.
 
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -93,9 +94,64 @@ pub fn keep_the_end(text: &str, hits: &[u32], width: usize) -> (String, Vec<u32>
     (shown, moved)
 }
 
+/// `text` cut to `width` columns in the middle, an ellipsis where the cut
+/// is. A notice starts with what was done and ends with why, and both halves
+/// are needed to read it, so the words in between are what go.
+pub fn cut_middle(text: &str, width: usize) -> String {
+    if text.width() <= width {
+        return text.to_string();
+    }
+    if width == 0 {
+        return String::new();
+    }
+    let room = width - 1;
+    // The start gets the odd column, as it is read first.
+    let mut head = String::new();
+    let mut used = 0;
+    for ch in text.chars() {
+        let w = ch.width().unwrap_or(0);
+        if used + w > room.div_ceil(2) {
+            break;
+        }
+        used += w;
+        head.push(ch);
+    }
+    let room = room - used;
+    let mut tail = Vec::new();
+    let mut used = 0;
+    for ch in text.chars().rev() {
+        let w = ch.width().unwrap_or(0);
+        if used + w > room {
+            break;
+        }
+        used += w;
+        tail.push(ch);
+    }
+    let tail: String = tail.into_iter().rev().collect();
+    format!("{head}…{tail}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_notice_keeps_what_happened_and_why() {
+        assert_eq!(cut_middle("Opened it", 20), "Opened it");
+        // Ten columns: five of the start, the ellipsis, four of the end.
+        assert_eq!(cut_middle("Cannot open it: denied", 10), "Canno…nied");
+        assert_eq!(cut_middle("Cannot open it: denied", 10).width(), 10);
+        // A wide character that would straddle the limit is left out whole,
+        // so the result never runs past the width.
+        let cut = cut_middle("開けません: アクセスが拒否されました", 12);
+        assert_eq!(cut, "開けま…した");
+        assert!(cut.width() <= 12);
+        let cut = cut_middle("開けません: アクセスが拒否されました", 11);
+        assert_eq!(cut, "開け…ました");
+        assert_eq!(cut.width(), 11);
+        assert_eq!(cut_middle("anything", 0), "");
+        assert_eq!(cut_middle("anything", 1), "…");
+    }
 
     #[test]
     fn a_long_place_keeps_its_end_and_its_name_with_the_matches_moved() {

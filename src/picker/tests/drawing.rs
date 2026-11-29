@@ -92,3 +92,203 @@ fn the_tab_hints_stay_on_a_narrow_screen() {
     }
     crate::testing::remove_tree(&root);
 }
+
+/// The cells of `row`, one string per cell, a wide character's second cell
+/// left out so the row reads as its text.
+fn row_cells(buffer: &ratatui::buffer::Buffer, row: u16) -> Vec<(u16, String)> {
+    use unicode_width::UnicodeWidthStr;
+    let mut cells = Vec::new();
+    let mut x = 0;
+    while x < buffer.area.width {
+        let symbol = buffer[(x, row)].symbol().to_string();
+        let width = symbol.width().max(1) as u16;
+        cells.push((x, symbol));
+        x += width;
+    }
+    cells
+}
+
+fn row_text(buffer: &ratatui::buffer::Buffer, row: u16) -> String {
+    row_cells(buffer, row).into_iter().map(|(_, s)| s).collect()
+}
+
+#[test]
+fn a_long_row_loses_its_start_and_keeps_its_name_and_matches() {
+    use ratatui::backend::TestBackend;
+    let base = crate::testing::temp_dir().join(format!("tadoru-long-row-{}", std::process::id()));
+    let root = base.join("tree");
+    let leaf = "表示モード_vba";
+    let deep = root
+        .join("linux")
+        .join("drivers")
+        .join("gpu")
+        .join("drm")
+        .join("amd")
+        .join("display")
+        .join("dc")
+        .join("dml")
+        .join(leaf);
+    std::fs::create_dir_all(&deep).unwrap();
+    let _config = crate::testing::config_dir(&base.join("config"));
+
+    for icons in [false, true] {
+        let mut picker = test_picker(root.clone(), Mode::Dirs);
+        picker.config.icons = icons;
+        picker.set_query("vba");
+        picker.source().settle();
+        let (width, height) = (40u16, 10u16);
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal
+            .draw(|frame| picker.render(frame.area(), frame))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+
+        // The first row of the list, under the frame, prompt, counts and path.
+        let row = 4;
+        let text = row_text(buffer, row);
+        let inside = text
+            .trim_start_matches('│')
+            .trim_end_matches('│')
+            .trim_end();
+        assert!(inside.ends_with(leaf), "icons {icons}: {text}");
+        assert!(inside.contains('…'), "icons {icons}: {text}");
+        assert!(!inside.contains("linux"), "icons {icons}: {text}");
+        let sep = std::path::MAIN_SEPARATOR;
+        assert!(
+            inside.contains(&format!("{sep}dml{sep}")),
+            "icons {icons}: {text}"
+        );
+
+        // The typed letters are still the ones coloured, now that the text
+        // has moved under them.
+        let matched = theme::MATCH.fg.unwrap();
+        let drawn: Vec<(u16, String)> = row_cells(buffer, row)
+            .into_iter()
+            .filter(|(x, symbol)| (1..width - 1).contains(x) && symbol != " ")
+            .collect();
+        let (rest, end) = drawn.split_at(drawn.len() - 3);
+        let end: String = end.iter().map(|(_, s)| s.as_str()).collect();
+        assert_eq!(end, "vba", "icons {icons}: {text}");
+        for (at, (x, symbol)) in drawn.iter().enumerate() {
+            let hit = buffer[(*x, row)].fg == matched;
+            assert_eq!(
+                hit,
+                at >= rest.len(),
+                "icons {icons}: {symbol:?} at {x} in {text}"
+            );
+        }
+    }
+
+    // The preview's title names the same folder, and is cut the same way.
+    let mut picker = test_picker(root.clone(), Mode::Dirs);
+    picker.set_query("vba");
+    picker.source().settle();
+    let mut terminal = Terminal::new(TestBackend::new(80, 10)).unwrap();
+    terminal
+        .draw(|frame| picker.render(frame.area(), frame))
+        .unwrap();
+    let top = row_text(terminal.backend().buffer(), 0);
+    let title = top.rsplit('╭').next().unwrap();
+    assert!(title.contains('…'), "{top}");
+    assert!(title.contains(&format!("{leaf} ")), "{top}");
+    assert!(!title.contains("linux"), "{top}");
+    crate::testing::remove_tree(&base);
+}
+
+#[test]
+fn a_long_location_keeps_the_drive_and_the_folder_in_view() {
+    use ratatui::backend::TestBackend;
+    use ratatui::style::Modifier;
+    let base = crate::testing::temp_dir().join(format!("tadoru-long-crumb-{}", std::process::id()));
+    let here = "現在のフォルダ";
+    let root = base
+        .join("とても長い名前のフォルダ")
+        .join("もうひとつ深いところ")
+        .join("dc")
+        .join(here);
+    std::fs::create_dir_all(&root).unwrap();
+    let _config = crate::testing::config_dir(&base.join("config"));
+
+    let mut picker = test_picker(root.clone(), Mode::Dirs);
+    picker.source().settle();
+    let width = 44u16;
+    let mut terminal = Terminal::new(TestBackend::new(width, 10)).unwrap();
+    terminal
+        .draw(|frame| picker.render(frame.area(), frame))
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    // Under the tabs, the prompt and the counts.
+    let row = 3;
+    let text = row_text(buffer, row);
+    let drive = root.ancestors().last().unwrap().display().to_string();
+    let sep = std::path::MAIN_SEPARATOR;
+    let trimmed = text.trim_end_matches('│').trim_end();
+    // The drive, then as many steps from the end as fit: here the short
+    // one above the folder, but not the long one above that.
+    assert!(
+        trimmed.ends_with(&format!(" {drive}…{sep}dc{sep}{here}")),
+        "{text}"
+    );
+
+    // The folder in view is the bold one, as on a row wide enough for it all.
+    for (x, symbol) in row_cells(buffer, row) {
+        let bold = buffer[(x, row)].modifier.contains(Modifier::BOLD);
+        if here.contains(symbol.as_str()) && symbol != " " {
+            assert!(bold, "{symbol:?} at {x} in {text}");
+        }
+    }
+
+    // Every step left on the row answers clicks where it is drawn, and the
+    // steps that were dropped answer none.
+    let targets = picker.hits.crumbs.clone();
+    assert_eq!(
+        targets.last().map(|(_, dir)| dir),
+        Some(&root),
+        "{targets:?}"
+    );
+    for (rect, dir) in &targets {
+        let drawn: String = row_cells(buffer, rect.y)
+            .into_iter()
+            .filter(|(x, _)| (rect.x..rect.right()).contains(x))
+            .map(|(_, s)| s)
+            .collect();
+        let name = match dir.file_name() {
+            Some(name) => name.to_string_lossy().into_owned(),
+            None => dir.display().to_string(),
+        };
+        assert_eq!(drawn, name, "{text}");
+    }
+    assert_eq!(
+        targets.len(),
+        3,
+        "the drive, dc and the folder: {targets:?}"
+    );
+    crate::testing::remove_tree(&base);
+}
+
+#[test]
+fn a_long_notice_keeps_what_happened_and_why() {
+    use ratatui::backend::TestBackend;
+    let base =
+        crate::testing::temp_dir().join(format!("tadoru-long-notice-{}", std::process::id()));
+    std::fs::create_dir_all(&base).unwrap();
+    let _config = crate::testing::config_dir(&base.join("config"));
+
+    let mut picker = test_picker(base.clone(), Mode::Dirs);
+    picker.notice.problem(
+        "Cannot open 長い長い名前のとても深いフォルダの中の資料.xlsx: アクセスが拒否されました"
+            .into(),
+    );
+    let (width, height) = (50u16, 10u16);
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    terminal
+        .draw(|frame| picker.render(frame.area(), frame))
+        .unwrap();
+    let bottom = row_text(terminal.backend().buffer(), height - 1);
+    assert!(bottom.contains(" Cannot open"), "{bottom}");
+    assert!(bottom.contains('…'), "{bottom}");
+    // Whole on the border, the reason at its end, nothing run off the edge.
+    assert!(bottom.ends_with("拒否されました ╯"), "{bottom}");
+    assert!(bottom.starts_with('╰'), "{bottom}");
+    crate::testing::remove_tree(&base);
+}
