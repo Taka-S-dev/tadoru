@@ -5,6 +5,7 @@ mod drawing;
 mod keys;
 mod mouse;
 mod places;
+mod preview;
 mod repo;
 mod screens;
 mod search;
@@ -25,7 +26,7 @@ use super::mouse::ListArea;
 use super::notice::Tone;
 #[cfg(windows)]
 use super::opening_screen;
-use super::render::list_dir;
+use super::preview::{Listing, Preview, Reader};
 use super::source::{Source, TICK_MS};
 use super::{Nav, Outcome, Picker, browse_reveal, first_search, mode_index, next_search};
 use crate::Mode;

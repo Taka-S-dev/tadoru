@@ -28,9 +28,9 @@ impl Picker {
             // notch, which is what made the picker stop answering during a
             // fast scroll through a large directory.
             if !event::poll(Duration::ZERO)? && dirty {
-                // Only now, because working out what the preview should show
-                // asks the filesystem whether the selection is a directory,
-                // and nothing can have changed the answer since the last draw.
+                // Only now, so a burst of input asks for one listing, for
+                // where it ends. A quick folder is read by the time this
+                // returns; a slow one is picked up by a later tick.
                 self.refresh_preview();
                 terminal.draw(|frame| self.render(frame.area(), frame))?;
                 dirty = false;
@@ -62,9 +62,9 @@ impl Picker {
     }
 
     /// Moves every list on screen on by one frame: the search, a list of
-    /// places over it, and the tree's search. Says whether anything shown
+    /// places over it, the tree's search and the preview. Says whether anything shown
     /// may have changed.
-    fn tick(&mut self) -> bool {
+    pub(super) fn tick(&mut self) -> bool {
         let mut changed = false;
         if self.mode != Mode::Browse {
             changed |= self.source().tick().redraw;
@@ -75,6 +75,8 @@ impl Picker {
         if self.in_tree() {
             changed |= self.tick_tree_search();
         }
+        // A listing the preview's thread has finished since the last pass.
+        changed |= self.preview.poll();
         changed | self.notice.expire()
     }
 
@@ -164,7 +166,7 @@ impl Picker {
             }
             pause?;
             // The action may have changed what is on disk.
-            self.preview = None;
+            self.preview.clear();
             if let Some(browser) = &mut self.browser {
                 browser.refresh();
             }

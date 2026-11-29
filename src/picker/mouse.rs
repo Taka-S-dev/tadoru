@@ -284,7 +284,6 @@ impl Picker {
             } else {
                 self.browser().navigate_to(&path);
             }
-            self.preview = None;
         }
         true
     }
@@ -308,7 +307,6 @@ impl Picker {
                 self.set_root(dir);
             } else if dir != self.browser().cwd {
                 self.browser().navigate_to(&dir);
-                self.preview = None;
             }
             return true;
         }
@@ -403,7 +401,6 @@ impl Picker {
             }
         } else {
             self.browser().enter();
-            self.preview = None;
         }
     }
 

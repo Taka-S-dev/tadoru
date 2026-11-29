@@ -5,10 +5,19 @@ use super::*;
 #[test]
 fn drawing_never_reads_a_directory_so_a_scroll_burst_costs_nothing() {
     use ratatui::backend::TestBackend;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     let root =
         crate::testing::temp_dir().join(format!("tadoru-preview-idle-{}", std::process::id()));
     std::fs::create_dir_all(root.join("child")).unwrap();
     let mut picker = test_picker(root.clone(), Mode::Browse);
+    let reads = Arc::new(AtomicUsize::new(0));
+    let counter = reads.clone();
+    let reader: Reader = Arc::new(move |dir: &std::path::Path| {
+        counter.fetch_add(1, Ordering::SeqCst);
+        super::super::preview::read(dir)
+    });
+    picker.preview = Preview::new(reader);
     let mut terminal = Terminal::new(TestBackend::new(90, 20)).unwrap();
 
     // Every frame drawn while input is still queued must leave the listing
@@ -17,17 +26,18 @@ fn drawing_never_reads_a_directory_so_a_scroll_burst_costs_nothing() {
         terminal
             .draw(|frame| picker.render(Rect::new(0, 0, 90, 20), frame))
             .unwrap();
-        assert!(
-            picker.preview.is_none(),
-            "rendering loaded a directory listing"
-        );
+        assert_eq!(reads.load(Ordering::SeqCst), 0, "rendering read a folder");
+        assert!(picker.preview.listing(&root.join("child")).is_none());
     }
 
-    // Once the queue drains the update phase fills it in.
+    // Once the queue drains the update phase asks for it, once.
     picker.refresh_preview();
-    let (path, names) = picker.preview.clone().expect("listing after refresh");
-    assert_eq!(path, root.join("child"));
-    assert!(names.is_empty(), "child is empty: {names:?}");
+    picker.refresh_preview();
+    assert_eq!(
+        picker.preview.listing(&root.join("child")),
+        Some(&Listing::Ready(Vec::new().into()))
+    );
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
     std::fs::remove_dir_all(&root).unwrap();
 }
 

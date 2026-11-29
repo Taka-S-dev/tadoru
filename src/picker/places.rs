@@ -62,7 +62,6 @@ impl Picker {
             if self.tree_view.shown {
                 self.tree().reveal(path);
             }
-            self.preview = None;
             return;
         }
         let search = self.mode;

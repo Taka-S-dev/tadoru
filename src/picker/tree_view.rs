@@ -295,7 +295,6 @@ impl Picker {
         }
 
         self.tree_view.shown = !self.tree_view.shown;
-        self.preview = None;
     }
 
     /// Left in the tree: closes a folder, goes to the row above it, and from
@@ -311,7 +310,6 @@ impl Picker {
         // arriving at the same place does not have it built again.
         self.tree().rise(parent);
         self.browser().up();
-        self.preview = None;
     }
 
     pub(super) fn handle_tree_key(&mut self, key: KeyEvent) -> Outcome {
@@ -416,7 +414,7 @@ impl Picker {
     pub(super) fn render_tree(&mut self, area: Rect, frame: &mut ratatui::Frame) {
         let (list_area, preview_area) = with_preview(area);
         if let Some(preview_area) = preview_area {
-            let dir = self.shown_tree().selected_path().filter(|p| p.is_dir());
+            let dir = self.preview_target();
             self.render_preview(preview_area, frame, dir.as_deref());
         }
         let tab = format!("Tab: {}", self.search_mode.label());

@@ -217,7 +217,7 @@ impl Picker {
     /// F5: reads again what the screen shows.
     fn refresh(&mut self) {
         self.reload_pinned();
-        self.preview = None;
+        self.preview.clear();
         if self.in_tree() {
             self.tree().refresh();
         } else if self.mode == Mode::Browse {

@@ -8,6 +8,7 @@ mod mouse;
 mod notice;
 mod pin;
 mod places;
+mod preview;
 mod render;
 mod roots;
 mod source;
@@ -67,8 +68,8 @@ struct Picker {
     config: Config,
     /// Recomputes match positions for the visible rows only.
     highlighter: Matcher,
-    /// Directory listing shown on the right, keyed by the path it was read from.
-    preview: Option<(PathBuf, Vec<String>)>,
+    /// The folder listed on the right, read on a thread of its own.
+    preview: preview::Preview,
     /// Drives the spinner.
     frame_count: u32,
     /// The message on the bottom border.
@@ -215,7 +216,7 @@ impl Picker {
             unlimited: false,
             roots: RootHistory::default(),
             highlighter: Matcher::new(MatchConfig::DEFAULT.match_paths()),
-            preview: None,
+            preview: preview::Preview::default(),
             frame_count: 0,
             notice: Notice::default(),
             pinned: crate::favorites::Index::default(),
@@ -354,7 +355,6 @@ impl Picker {
     fn browse_at(&mut self, path: &Path) {
         self.mode = Mode::Browse;
         self.browser().navigate_to(path);
-        self.preview = None;
     }
 
     /// Moves the scan root, remembering where the search came from.
@@ -393,7 +393,6 @@ impl Picker {
         for source in discarded.into_iter().flatten() {
             source.retire();
         }
-        self.preview = None;
     }
 
     /// Tab: from a search to browse, and from browse back to the search it
@@ -603,12 +602,9 @@ impl Picker {
                 } else {
                     self.browser().up();
                 }
-                self.preview = None;
             }
             Nav::Back | Nav::Forward => {
-                if self.browser().history(nav == Nav::Forward) {
-                    self.preview = None;
-                } else {
+                if !self.browser().history(nav == Nav::Forward) {
                     self.notice
                         .problem("No available directory in history".into());
                 }
@@ -635,7 +631,6 @@ impl Picker {
             return;
         }
         self.browser().climb_to(&root);
-        self.preview = None;
     }
 
     fn reload_pinned(&mut self) {

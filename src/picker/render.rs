@@ -12,6 +12,7 @@ use unicode_width::UnicodeWidthStr;
 use super::header::{Tab, mode_tabs, nav_buttons, search_location};
 use super::mouse::ListArea;
 use super::notice::{Notice, Tone};
+use super::preview::Listing;
 use super::source::match_positions;
 use super::{Picker, mode_index, next_search};
 use crate::browse::{self, Browser};
@@ -22,9 +23,6 @@ use crate::{Mode, icons};
 
 /// The preview pane is dropped below this terminal width.
 pub(super) const MIN_WIDTH_FOR_PREVIEW: u16 = 80;
-
-/// Directory entries read for the preview. Enough to fill any pane; bounds the cost on huge folders.
-pub(super) const PREVIEW_LIMIT: usize = 500;
 
 /// Shown next to the counts while a scan is still feeding the list.
 pub(super) const SPINNER: [char; 4] = ['|', '/', '-', '\\'];
@@ -160,21 +158,15 @@ pub(super) fn with_preview(area: Rect) -> (Rect, Option<Rect>) {
     (list, Some(preview))
 }
 
-/// Directory names first (with a trailing separator), then files, both sorted case-insensitively.
-pub(super) fn list_dir(dir: &Path) -> Vec<String> {
-    if std::fs::read_dir(dir).is_err() {
-        return vec!["(unreadable)".to_string()];
-    }
-    browse::read_dir(dir)
-        .iter()
-        .take(PREVIEW_LIMIT)
-        .map(browse::Item::label)
-        .collect()
-}
-
-/// Whether a name from `list_dir` is a folder's.
-fn names_dir(name: &str) -> bool {
-    name.ends_with(std::path::MAIN_SEPARATOR)
+/// The line a preview shows in place of a listing: dim while the folder is
+/// being read, and why when it cannot be. None once it has been read.
+fn listing_note(listing: &Listing) -> Option<ListItem<'static>> {
+    let text = match listing {
+        Listing::Ready(_) => return None,
+        Listing::Reading => "· reading…".to_string(),
+        Listing::Failed(why) => format!("(unreadable: {why})"),
+    };
+    Some(ListItem::new(Line::styled(text, theme::MUTED)))
 }
 
 impl Picker {
@@ -334,11 +326,7 @@ impl Picker {
         let mode = self.mode;
         let (list_area, preview_area) = with_preview(area);
         if let Some(preview_area) = preview_area {
-            let dir = self
-                .source()
-                .selected_entry()
-                .map(|e| e.output_path(mode))
-                .filter(|p| p.is_dir());
+            let dir = self.preview_target();
             self.render_preview(preview_area, frame, dir.as_deref());
         }
 
@@ -622,26 +610,37 @@ impl Picker {
         }
 
         // Preview column: contents of the selected directory. The listing is
-        // loaded in the update phase, so a burst of scroll events costs no
-        // directory reads; until it arrives the column is simply blank.
-        let dir = browser.selected_path().filter(|p| p.is_dir());
+        // asked for in the update phase and read on the preview's own thread,
+        // so drawing never touches the disk; until it is asked for the column
+        // is simply blank.
+        let dir = browser
+            .selected_item()
+            .filter(|item| item.is_dir)
+            .map(|item| browser.cwd.join(&item.name));
         let mut preview_paths = Vec::new();
         if let Some(dir) = dir
-            && let Some((_, names)) = self.preview.as_ref().filter(|(p, _)| p == &dir)
+            && let Some(listing) = self.preview.listing(&dir)
         {
+            if let Some(note) = listing_note(listing) {
+                frame.render_widget(List::new([note]), preview_area);
+            }
+            let items: &[browse::Item] = match listing {
+                Listing::Ready(items) => items,
+                _ => &[],
+            };
             preview_paths.extend(
-                names
+                items
                     .iter()
                     .take(preview_area.height as usize)
-                    .map(|name| dir.join(name)),
+                    .map(|item| dir.join(&item.name)),
             );
-            let rows: Vec<ListItem> = names
+            let rows: Vec<ListItem> = items
                 .iter()
                 .take(preview_area.height as usize)
-                .map(|name| {
-                    let is_dir = names_dir(name);
+                .map(|item| {
+                    let (name, is_dir) = (item.label(), item.is_dir);
                     browse_row(
-                        name,
+                        &name,
                         is_dir,
                         false,
                         true,
@@ -649,13 +648,15 @@ impl Picker {
                         preview_area.width as usize,
                         RowMarks {
                             icons,
-                            favorite: is_dir && pinned.contains(&dir.join(name)),
+                            favorite: is_dir && pinned.contains(&dir.join(&item.name)),
                             inside: false,
                         },
                     )
                 })
                 .collect();
-            frame.render_widget(List::new(rows), preview_area);
+            if !rows.is_empty() {
+                frame.render_widget(List::new(rows), preview_area);
+            }
         }
         self.hits.rows = ListArea::new(current_area, first, shown);
         self.record_paths(parent_area, parent_paths);
@@ -663,38 +664,39 @@ impl Picker {
     }
 
     /// The directory whose contents the preview pane should show.
-    fn preview_target(&mut self) -> Option<PathBuf> {
+    ///
+    /// Told from what the lists already know, without asking the disk, since
+    /// drawing calls it too: browse and the tree read each entry's kind with
+    /// its folder, and every search lists folders, or files whose folder it
+    /// hands back. A folder that has gone since is reported by the preview.
+    pub(super) fn preview_target(&mut self) -> Option<PathBuf> {
         if self.in_tree() {
-            return self.shown_tree().selected_path().filter(|p| p.is_dir());
+            let node = self.shown_tree().selected_node();
+            return (node.is_dir && !node.path.as_os_str().is_empty()).then(|| node.path.clone());
         }
         if self.mode == Mode::Browse {
-            return self.browser().selected_path().filter(|p| p.is_dir());
+            let browser = self.browser();
+            return browser
+                .selected_item()
+                .filter(|item| item.is_dir)
+                .map(|item| browser.cwd.join(&item.name));
         }
         let mode = self.mode;
         self.source()
             .selected_entry()
             .map(|entry| entry.output_path(mode))
-            .filter(|path| path.is_dir())
     }
 
-    /// Loads the listing behind the preview pane.
+    /// Asks for the listing behind the preview pane.
     ///
-    /// Called from the update phase and never from the drawing code, because
-    /// reading a directory is the only blocking call on that path: doing it per
-    /// frame made a fast scroll queue one directory read per notch, and the
-    /// picker stopped answering the keyboard until the queue drained.
-    /// Says whether the listing changed, so the caller knows to redraw.
+    /// Called from the update phase and never from the drawing code, so a
+    /// burst of scroll events asks once, for where it ends. The folder is
+    /// read on the preview's thread (see `preview.rs`); a quick read is in
+    /// by the time this returns, a slow one arrives on a later tick.
+    /// Says whether what the pane shows changed, so the caller knows to redraw.
     pub(super) fn refresh_preview(&mut self) -> bool {
-        match self.preview_target() {
-            Some(dir) => {
-                if self.preview.as_ref().is_some_and(|(p, _)| p == &dir) {
-                    return false;
-                }
-                self.preview = Some((dir.clone(), list_dir(&dir)));
-                true
-            }
-            None => self.preview.take().is_some(),
-        }
+        let target = self.preview_target();
+        self.preview.show(target)
     }
 
     /// Lists the directory the current selection would cd into.
@@ -726,15 +728,22 @@ impl Picker {
         let Some(dir) = dir else {
             return;
         };
-        // Loaded in the update phase; blank for a frame while scrolling fast.
-        let Some((_, names)) = self.preview.as_ref().filter(|(p, _)| p == dir) else {
+        // Asked for in the update phase; blank for a frame while scrolling fast.
+        let Some(listing) = self.preview.listing(dir) else {
+            return;
+        };
+        if let Some(note) = listing_note(listing) {
+            frame.render_widget(List::new([note]), inner);
+            return;
+        }
+        let Listing::Ready(names) = listing else {
             return;
         };
         let items: Vec<ListItem> = names
             .iter()
             .take(inner.height as usize)
-            .map(|name| {
-                let is_dir = names_dir(name);
+            .map(|item| {
+                let (name, is_dir) = (item.label(), item.is_dir);
                 let style = if is_dir {
                     theme::PREVIEW_DIR
                 } else {
@@ -742,19 +751,17 @@ impl Picker {
                 };
                 let marks = RowMarks {
                     icons: self.config.icons,
-                    favorite: is_dir && self.pinned.contains(&dir.join(name)),
+                    favorite: is_dir && self.pinned.contains(&dir.join(&item.name)),
                     inside: false,
                 };
-                let icon = marks.prefix(name, is_dir);
-                ListItem::new(
-                    Line::from(vec![icons::span(icon), Span::raw(name.clone())]).style(style),
-                )
+                let icon = marks.prefix(&name, is_dir);
+                ListItem::new(Line::from(vec![icons::span(icon), Span::raw(name)]).style(style))
             })
             .collect();
         let paths: Vec<PathBuf> = names
             .iter()
             .take(inner.height as usize)
-            .map(|name| dir.join(name))
+            .map(|item| dir.join(&item.name))
             .collect();
         frame.render_widget(List::new(items), inner);
         self.record_paths(inner, paths);
@@ -1012,24 +1019,5 @@ mod tests {
                 assert_eq!(buffer[(x, 0)].symbol(), " ", "overflow at width {width}");
             }
         }
-    }
-
-    #[test]
-    fn list_dir_puts_directories_first() {
-        let tmp = std::env::temp_dir().join(format!("tadoru-preview-{}", std::process::id()));
-        std::fs::create_dir_all(tmp.join("zeta")).unwrap();
-        std::fs::write(tmp.join("Alpha.txt"), "").unwrap();
-        std::fs::write(tmp.join("beta.txt"), "").unwrap();
-        let names = list_dir(&tmp);
-        std::fs::remove_dir_all(&tmp).unwrap();
-        let sep = std::path::MAIN_SEPARATOR;
-        assert_eq!(
-            names,
-            vec![
-                format!("zeta{sep}"),
-                "Alpha.txt".to_string(),
-                "beta.txt".to_string()
-            ]
-        );
     }
 }

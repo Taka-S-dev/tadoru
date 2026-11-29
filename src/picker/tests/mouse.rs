@@ -292,7 +292,7 @@ fn search_preview_click_targets_child_without_changing_search_for_menu() {
     let mut picker = test_picker(root.clone(), Mode::Dirs);
     let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
     // The real loop loads the listing before drawing; rendering never does.
-    picker.preview = Some((root.clone(), list_dir(&root)));
+    picker.preview.show(Some(root.clone()));
     terminal
         .draw(|frame| picker.render_preview(Rect::new(40, 3, 35, 12), frame, Some(&root)))
         .unwrap();
