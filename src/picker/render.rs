@@ -207,7 +207,7 @@ pub(super) fn with_preview(area: Rect) -> (Rect, Option<Rect>) {
 /// The line a preview shows in place of a listing: dim while the folder is
 /// being read, why when it cannot be, and `(empty)` for a folder with
 /// nothing in it. None once there is something to list.
-fn listing_note(listing: &Listing) -> Option<ListItem<'static>> {
+fn listing_note(listing: &Listing) -> Option<String> {
     let text = match listing {
         Listing::Ready(items) if items.is_empty() => "(empty)".to_string(),
         Listing::Ready(_) => return None,
@@ -219,7 +219,7 @@ fn listing_note(listing: &Listing) -> Option<ListItem<'static>> {
             _ => format!("(unreadable: {why})"),
         },
     };
-    Some(ListItem::new(Line::styled(text, theme::MUTED)))
+    Some(text)
 }
 
 /// The word a folder that shows nothing has in its place, dimmed and set in
@@ -736,8 +736,9 @@ impl Picker {
         if let Some(dir) = dir
             && let Some(listing) = self.preview.listing(&dir)
         {
+            // Set in as the rows of browse are, and as the column beside it.
             if let Some(note) = listing_note(listing) {
-                frame.render_widget(List::new([note]), preview_area);
+                draw_blank(frame, preview_area, &note);
             }
             let items: &[browse::Item] = match listing {
                 Listing::Ready(items) => items,
@@ -848,7 +849,10 @@ impl Picker {
             return;
         };
         if let Some(note) = listing_note(listing) {
-            frame.render_widget(List::new([note]), inner);
+            frame.render_widget(
+                List::new([ListItem::new(Line::styled(note, theme::MUTED))]),
+                inner,
+            );
             return;
         }
         let Listing::Ready(names) = listing else {
