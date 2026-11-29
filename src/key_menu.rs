@@ -159,9 +159,7 @@ impl KeyMenu {
             (KeyCode::Esc, _)
             | (KeyCode::Char('c' | ' '), true)
             | (KeyCode::Null, _)
-            | (KeyCode::F(1), _) => {
-                Decision::Close
-            }
+            | (KeyCode::F(1), _) => Decision::Close,
             (KeyCode::Enter, _) => Decision::Run(self.entries[self.selected].command),
             (KeyCode::Up, _) | (KeyCode::Char('k'), true) => {
                 self.selected = self.selected.saturating_sub(1);

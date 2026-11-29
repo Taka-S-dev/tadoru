@@ -302,3 +302,77 @@ fn a_long_notice_keeps_what_happened_and_why() {
     assert!(bottom.starts_with('╰'), "{bottom}");
     crate::testing::remove_tree(&base);
 }
+
+/// The screen drawn at `width` by `height`, one string per row.
+fn screen_rows(picker: &mut Picker, width: u16, height: u16) -> Vec<String> {
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+    terminal
+        .draw(|frame| picker.render(frame.area(), frame))
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    (0..height)
+        .map(|y| (0..width).map(|x| buffer[(x, y)].symbol()).collect())
+        .collect()
+}
+
+#[test]
+fn a_search_that_found_nothing_says_where_to_look_instead() {
+    let root = crate::testing::temp_dir().join(format!("tadoru-nomatch-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("openssl")).unwrap();
+    let parent = root.parent().unwrap().display().to_string();
+    for (mode, other) in [
+        (Mode::Dirs, "^F    look for files"),
+        (Mode::Files, "^D    look for folders"),
+    ] {
+        let mut picker = test_picker(root.clone(), mode);
+        picker.set_query("opnsslq");
+        picker.source().settle();
+        let rows = screen_rows(&mut picker, 160, 14);
+        let text = rows.join("\n");
+        let at = rows
+            .iter()
+            .position(|row| row.contains("No match for \"opnsslq\" under "))
+            .unwrap_or_else(|| panic!("{mode:?}:\n{text}"));
+        assert!(
+            rows[at + 1].contains(&format!("Left  search {parent} instead")),
+            "{text}"
+        );
+        assert!(rows[at + 2].contains(other), "{text}");
+        assert!(rows[at + 3].contains("Esc   clear"), "{text}");
+        // The lines are not rows of the list: nothing to select or click,
+        // and Enter still has nothing to cd to.
+        assert_eq!(picker.hits.rows.count, 0);
+        assert!(picker.source().selected_entry().is_none());
+        picker.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 4,
+            row: at as u16,
+            modifiers: KeyModifiers::NONE,
+        });
+        assert_eq!(picker.mode, mode);
+        assert!(picker.source().selected_entry().is_none());
+
+        // Nothing typed, nothing said; and a match brings the list back.
+        picker.set_query("");
+        picker.source().settle();
+        let text = screen_rows(&mut picker, 160, 14).join("\n");
+        assert!(!text.contains("No match"), "{text}");
+    }
+    crate::testing::remove_tree(&root);
+}
+
+#[test]
+fn the_no_match_lines_keep_the_end_of_a_long_path() {
+    let root = std::path::PathBuf::from("C:/Users/someone/projects/tools/app");
+    let lines = super::super::render::no_match_lines("opnssl", &root, Mode::Dirs, 40);
+    let text: Vec<String> = lines.iter().map(|line| line.to_string()).collect();
+    assert!(
+        text[0].starts_with(" No match for \"opnssl\" under …"),
+        "{text:?}"
+    );
+    assert!(text[0].ends_with("tools/app"), "{text:?}");
+    assert!(text[1].ends_with("tools instead"), "{text:?}");
+    use unicode_width::UnicodeWidthStr;
+    assert!(text.iter().all(|line| line.width() <= 40), "{text:?}");
+    assert_eq!(lines[0].style, theme::MUTED);
+}

@@ -178,8 +178,11 @@ except in the second and a half after it deleted something: held down to clear a
 once too often, it stops at the empty filter instead of moving, and in browse the bottom of the
 screen says `Filter is empty · Left goes up` for a moment. Esc clears the filter without that
 pause. Two other keys that find nothing to act on say so the same way: Right on a file in browse
-or the tree (`Not a folder`), and Enter with no match (`No match to cd to`). In the action menu's filter, Ctrl-H deletes as Backspace does, since the menu has no left to
-go.
+or the tree (`Not a folder`), and Enter with no match (`No match to cd to`). A search that found
+nothing, once its scan is over, says in place of the list what it looked for and where, with the
+keys that look further: Left searches a level up, Ctrl-F looks for files (Ctrl-D for folders from
+files) and Esc clears. Those lines are not rows and cannot be selected. In the action menu's
+filter, Ctrl-H deletes as Backspace does, since the menu has no left to go.
 
 ## Modes and favorites
 

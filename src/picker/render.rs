@@ -215,6 +215,43 @@ fn listing_note(listing: &Listing) -> Option<ListItem<'static>> {
     Some(ListItem::new(Line::styled(text, theme::MUTED)))
 }
 
+/// What a search that found nothing says in place of its list: what was
+/// looked for and where, and the keys that look further. Paths keep their
+/// end, which is the part that tells folders apart.
+pub(super) fn no_match_lines(
+    query: &str,
+    root: &Path,
+    mode: Mode,
+    width: usize,
+) -> Vec<Line<'static>> {
+    let lead = format!(" No match for \"{query}\" under ");
+    let room = width.saturating_sub(lead.width());
+    let mut lines = vec![Line::from(format!(
+        "{lead}{}",
+        tail(&root.display().to_string(), room)
+    ))];
+    let row = |key: &str, what: String| Line::from(format!(" {key:<6}{what}"));
+    if let Some(parent) = root.parent() {
+        let room = width.saturating_sub(" Left  search ".width() + " instead".width());
+        lines.push(row(
+            "Left",
+            format!(
+                "search {} instead",
+                tail(&parent.display().to_string(), room)
+            ),
+        ));
+    }
+    lines.push(match mode {
+        Mode::Files => row("^D", "look for folders".into()),
+        _ => row("^F", "look for files".into()),
+    });
+    lines.push(row("Esc", "clear".into()));
+    lines
+        .into_iter()
+        .map(|line| line.style(theme::MUTED))
+        .collect()
+}
+
 impl Picker {
     /// The screen, with the action menu floating over it while one is open.
     /// The list stays in view under the menu, so the item the actions are
@@ -444,6 +481,14 @@ impl Picker {
                 .wrap(Wrap { trim: false }),
                 rows_area,
             );
+            return;
+        }
+        // Only once the scan is over: until then a match may still arrive.
+        // Drawn as text, not as rows, so nothing here can be selected or
+        // clicked and the list's rows keep their numbers.
+        if count == 0 && !scanning && !self.query.is_empty() {
+            let lines = no_match_lines(&self.query, &root, mode, rows_area.width as usize);
+            frame.render_widget(Paragraph::new(lines), rows_area);
             return;
         }
         let height = rows_area.height as u32;

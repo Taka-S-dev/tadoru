@@ -304,7 +304,8 @@ fn the_lists_of_places_open_on_any_width_of_screen() {
 
 #[test]
 fn keys_the_list_has_no_use_for_reach_the_screen_under_it() {
-    let root = crate::testing::temp_dir().join(format!("tadoru-places-keys-{}", std::process::id()));
+    let root =
+        crate::testing::temp_dir().join(format!("tadoru-places-keys-{}", std::process::id()));
     let deep = root.join("a/b");
     std::fs::create_dir_all(&deep).unwrap();
     std::fs::create_dir_all(root.join("notes")).unwrap();
@@ -380,7 +381,8 @@ fn keys_the_list_has_no_use_for_reach_the_screen_under_it() {
 
 #[test]
 fn the_lists_open_with_nothing_typed_whatever_the_search_had() {
-    let root = crate::testing::temp_dir().join(format!("tadoru-places-fresh-{}", std::process::id()));
+    let root =
+        crate::testing::temp_dir().join(format!("tadoru-places-fresh-{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
     let config = root.with_extension("config");
     std::fs::create_dir_all(&config).unwrap();
