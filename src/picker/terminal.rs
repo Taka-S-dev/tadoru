@@ -1,7 +1,7 @@
 //! Taking over the terminal while the picker is open, and handing it to an
 //! action that runs in it.
 
-use std::io::{self, Write};
+use std::io::{self, BufWriter, Write};
 
 use crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers,
@@ -9,6 +9,12 @@ use crossterm::event::{
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 use ratatui::backend::CrosstermBackend;
 use ratatui::{Terminal, TerminalOptions, Viewport};
+
+/// The picker's terminal. Drawing goes through a buffer and reaches the
+/// terminal in one write per frame, when ratatui flushes at the end of it.
+/// Written straight to stderr, every run of cells was a write of its own and
+/// the screen could be seen filling in from the top.
+pub(super) type Screen = Terminal<CrosstermBackend<BufWriter<io::Stderr>>>;
 
 use super::Error;
 
@@ -59,7 +65,7 @@ pub(super) fn wait_for_return() -> Result<(), Error> {
 
 /// Owns raw mode and the alternate screen, including error cleanup.
 pub(super) struct TerminalGuard {
-    terminal: Terminal<CrosstermBackend<io::Stderr>>,
+    terminal: Screen,
     mouse: bool,
 }
 
@@ -87,10 +93,10 @@ impl TerminalGuard {
         }
     }
 
-    fn open() -> Result<Terminal<CrosstermBackend<io::Stderr>>, Error> {
+    fn open() -> Result<Screen, Error> {
         crossterm::execute!(io::stderr(), crossterm::terminal::EnterAlternateScreen)?;
         let terminal = Terminal::with_options(
-            CrosstermBackend::new(io::stderr()),
+            CrosstermBackend::new(BufWriter::with_capacity(1 << 16, io::stderr())),
             TerminalOptions {
                 viewport: Viewport::Fullscreen,
             },
@@ -98,6 +104,7 @@ impl TerminalGuard {
         match terminal {
             Ok(mut terminal) => {
                 terminal.clear()?;
+                terminal.backend_mut().flush()?;
                 Ok(terminal)
             }
             Err(err) => {
@@ -113,6 +120,7 @@ impl TerminalGuard {
     /// the terminal put there.
     pub(super) fn reopen(&mut self) -> Result<(), Error> {
         self.terminal.clear()?;
+        self.terminal.backend_mut().flush()?;
         Ok(())
     }
 
@@ -131,6 +139,9 @@ impl TerminalGuard {
 
     /// Back to the shell's screen, with the prompt where the picker opened.
     fn leave(&mut self) {
+        // What is still in the buffer belongs to the picker's screen, so it
+        // has to reach the terminal before the screen is handed back.
+        let _ = self.terminal.backend_mut().flush();
         if self.mouse {
             let _ = crossterm::execute!(io::stderr(), DisableMouseCapture);
         }
@@ -141,7 +152,7 @@ impl TerminalGuard {
 }
 
 impl std::ops::Deref for TerminalGuard {
-    type Target = Terminal<CrosstermBackend<io::Stderr>>;
+    type Target = Screen;
     fn deref(&self) -> &Self::Target {
         &self.terminal
     }
