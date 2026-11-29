@@ -41,6 +41,15 @@ impl Notice {
         self.show(text, Tone::Info, Some(Instant::now() + LINGER));
     }
 
+    /// A short pointer for a key that had nothing to act on, so the press is
+    /// not taken for one the picker never saw. It fades as a confirmation
+    /// does, and gives way to a failure not yet read, which matters more.
+    pub(super) fn nudge(&mut self, text: &str) {
+        if self.tone() != Some(Tone::Problem) {
+            self.flash(text.to_string());
+        }
+    }
+
     pub(super) fn clear(&mut self) {
         self.message = None;
         self.until = None;
@@ -104,5 +113,19 @@ mod tests {
         notice.age();
         assert!(!notice.expire());
         assert!(notice.text().is_some());
+    }
+
+    #[test]
+    fn a_nudge_fades_and_leaves_an_unread_failure_alone() {
+        let mut notice = Notice::default();
+        notice.nudge("Not a folder");
+        assert_eq!(notice.text(), Some("Not a folder"));
+        assert!(notice.fades());
+
+        notice.problem("Cannot open x: denied".into());
+        notice.nudge("Not a folder");
+        assert_eq!(notice.text(), Some("Cannot open x: denied"));
+        assert_eq!(notice.tone(), Some(Tone::Problem));
+        assert!(!notice.fades());
     }
 }

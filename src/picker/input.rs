@@ -15,6 +15,9 @@ use crate::key_menu::{Command, Decision as KeysDecision};
 /// moment and presses again is exactly the press too many this is for.
 pub(super) const ERASE_PAUSE: Duration = Duration::from_millis(1500);
 
+/// Said for Right on a file, which has no level below it to go down to.
+pub(super) const NOT_A_FOLDER: &str = "Not a folder";
+
 /// Rows that PageUp and PageDown move.
 pub(super) const PAGE: isize = 10;
 
@@ -85,6 +88,12 @@ impl Picker {
             return false;
         }
         true
+    }
+
+    /// Backspace on the empty filter of browse, held back by the pause:
+    /// nothing moves, and the reader is told why and what does go up.
+    pub(super) fn swallowed_backspace(&mut self) {
+        self.notice.nudge("Filter is empty · Left goes up");
     }
 
     pub(super) fn handle_key(&mut self, key: KeyEvent) -> Outcome {
@@ -309,13 +318,21 @@ impl Picker {
                 self.note_erase();
             } else if self.backspace_goes_up() {
                 self.browser().up();
+            } else {
+                self.swallowed_backspace();
             }
             return Outcome::Continue;
         }
         let b = self.browser();
         match (key.code, ctrl) {
             (KeyCode::Left, _) | (KeyCode::Char('h'), true) => b.up(),
-            (KeyCode::Right, _) | (KeyCode::Char('l'), true) => b.enter(),
+            (KeyCode::Right, _) | (KeyCode::Char('l'), true) => {
+                if b.selected_item().is_some_and(|item| !item.is_dir) {
+                    self.notice.nudge(NOT_A_FOLDER);
+                } else {
+                    b.enter();
+                }
+            }
             (KeyCode::Up, _) | (KeyCode::Char('k'), true) => b.move_selection(-1),
             (KeyCode::Down, _) | (KeyCode::Char('j'), true) => b.move_selection(1),
             (KeyCode::PageUp, _) => b.move_selection(-PAGE),

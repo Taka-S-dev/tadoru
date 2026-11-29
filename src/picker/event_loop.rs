@@ -120,7 +120,17 @@ impl Picker {
     }
 
     /// What Enter hands to the shell, if there is anything to hand over.
-    fn accepted(&mut self) -> Option<Entry> {
+    /// With nothing to hand over that is said, since otherwise Enter looks
+    /// like a key the picker never saw.
+    pub(super) fn accepted(&mut self) -> Option<Entry> {
+        let entry = self.entry_to_accept();
+        if entry.is_none() {
+            self.notice.nudge("No match to cd to");
+        }
+        entry
+    }
+
+    fn entry_to_accept(&mut self) -> Option<Entry> {
         if let Some(mode) = self.places {
             return self.source_for(mode).selected_entry();
         }

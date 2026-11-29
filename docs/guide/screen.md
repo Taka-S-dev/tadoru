@@ -175,8 +175,10 @@ Ctrl-J, Ctrl-K, Ctrl-H and Ctrl-L are the arrows, as in Vim: down, up, left and 
 screen. So Ctrl-H goes up a level in browse and the tree, and widens a search by a level. Backspace
 deletes a letter of the filter, and with nothing left to delete it goes up as Left does, as in yazi,
 except in the second and a half after it deleted something: held down to clear a filter, or pressed
-once too often, it stops at the empty filter instead of moving. Esc clears the filter without that
-pause. In the action menu's filter, Ctrl-H deletes as Backspace does, since the menu has no left to
+once too often, it stops at the empty filter instead of moving, and in browse the bottom of the
+screen says `Filter is empty · Left goes up` for a moment. Esc clears the filter without that
+pause. Two other keys that find nothing to act on say so the same way: Right on a file in browse
+or the tree (`Not a folder`), and Enter with no match (`No match to cd to`). In the action menu's filter, Ctrl-H deletes as Backspace does, since the menu has no left to
 go.
 
 ## Modes and favorites

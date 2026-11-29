@@ -378,3 +378,67 @@ fn every_request_that_does_nothing_is_shown_as_a_problem() {
     crate::testing::remove_tree(&root);
     crate::testing::remove_tree(&config);
 }
+
+#[test]
+fn a_key_with_nothing_to_act_on_says_so_briefly() {
+    let root = crate::testing::temp_dir().join(format!("tadoru-nudge-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("dir")).unwrap();
+    std::fs::write(root.join("file.txt"), "").unwrap();
+    let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+    let brief = |picker: &Picker, text: &str| {
+        assert_eq!(picker.notice.text(), Some(text));
+        assert_eq!(picker.notice.tone(), Some(Tone::Info));
+        assert!(picker.notice.fades(), "{text} should fade");
+    };
+
+    for tree in [false, true] {
+        // Backspace held back by the pause on an empty filter.
+        let mut picker = test_picker(root.clone(), Mode::Browse);
+        picker.tree_view.shown = tree;
+        picker.set_query("x");
+        picker.handle_key(key(KeyCode::Backspace));
+        assert_eq!(picker.notice.text(), None, "deleting needs no word");
+        picker.handle_key(key(KeyCode::Backspace));
+        brief(&picker, "Filter is empty · Left goes up");
+        assert_eq!(picker.browser().cwd, root);
+
+        // Right on a file, which has no level below it.
+        if tree {
+            let at = picker
+                .tree()
+                .nodes()
+                .iter()
+                .position(|node| node.path == root.join("file.txt"))
+                .unwrap();
+            picker.tree().selected = at;
+        } else {
+            picker.browser().reveal(&root.join("file.txt"));
+        }
+        picker.handle_key(key(KeyCode::Right));
+        brief(&picker, "Not a folder");
+        assert_eq!(picker.browser().cwd, root);
+        // A folder still opens without a word.
+        picker.handle_key(key(KeyCode::Up));
+        picker.handle_key(key(KeyCode::Right));
+        assert_eq!(picker.notice.text(), None);
+    }
+
+    // Enter with no match at all.
+    let mut picker = test_picker(root.clone(), Mode::Dirs);
+    picker.set_query("nothing-like-it");
+    picker.source().settle();
+    assert!(matches!(
+        picker.handle_key(key(KeyCode::Enter)),
+        Outcome::Accept
+    ));
+    assert!(picker.accepted().is_none());
+    brief(&picker, "No match to cd to");
+
+    // None of these may cover a failure that has not been read yet.
+    picker.notice.problem("Cannot open x: denied".into());
+    picker.swallowed_backspace();
+    assert!(picker.accepted().is_none());
+    assert_eq!(picker.notice.tone(), Some(Tone::Problem));
+    drop(picker);
+    crate::testing::remove_tree(&root);
+}

@@ -10,7 +10,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{List, ListItem};
 use unicode_width::UnicodeWidthStr;
 
-use super::input::PAGE;
+use super::input::{NOT_A_FOLDER, PAGE};
 use super::mouse::ListArea;
 use super::render::{RowMarks, draw_info, draw_prompt, push_note, with_preview};
 use super::source::{Source, TICK_MS, match_positions};
@@ -337,6 +337,8 @@ impl Picker {
                 self.note_erase();
             } else if self.backspace_goes_up() {
                 self.tree_left();
+            } else {
+                self.swallowed_backspace();
             }
             return Outcome::Continue;
         }
@@ -351,7 +353,13 @@ impl Picker {
             (KeyCode::Right, _) | (KeyCode::Char('l'), true) if searching => {
                 self.leave_tree_search();
             }
-            (KeyCode::Right, _) | (KeyCode::Char('l'), true) => self.tree().right(),
+            (KeyCode::Right, _) | (KeyCode::Char('l'), true) => {
+                if self.tree().selected_node().is_dir {
+                    self.tree().right();
+                } else {
+                    self.notice.nudge(NOT_A_FOLDER);
+                }
+            }
             (KeyCode::Up, _) | (KeyCode::Char('k'), true) => self.shown_tree().move_selection(-1),
             (KeyCode::Down, _) | (KeyCode::Char('j'), true) => self.shown_tree().move_selection(1),
             (KeyCode::PageUp, _) => self.shown_tree().move_selection(-PAGE),
