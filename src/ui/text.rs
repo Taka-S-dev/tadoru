@@ -1,6 +1,8 @@
 //! Fitting text into a number of terminal columns: cut at the end, at the
 //! start, or in the middle. Widths are display widths, so a Japanese name is
-//! never cut through the middle of a cell.
+//! never cut through the middle of a cell. What is kept is measured as a
+//! whole string, as the screen lays it out, since a character can change the
+//! width of the one before it (U+FE0F makes ❤ an emoji two columns wide).
 
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -13,18 +15,13 @@ pub fn fit(text: &str, width: usize) -> String {
     if text.width() <= width {
         return text.to_string();
     }
-    let mut out = String::new();
-    let mut used = 0;
-    for c in text.chars() {
-        let w = c.width().unwrap_or(0);
-        if used + w > width - 1 {
-            break;
-        }
-        out.push(c);
-        used += w;
-    }
-    out.push('…');
-    out
+    let end = text
+        .char_indices()
+        .map(|(at, ch)| at + ch.len_utf8())
+        .take_while(|&end| text[..end].width() < width)
+        .last()
+        .unwrap_or(0);
+    format!("{}…", &text[..end])
 }
 
 /// The end of `text` that fits in `width` columns, led by an ellipsis when
@@ -34,17 +31,7 @@ pub fn tail(text: &str, width: usize) -> String {
     if text.width() <= width {
         return text.to_string();
     }
-    let mut kept = String::new();
-    let mut used = 1;
-    for ch in text.chars().rev() {
-        let w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
-        if used + w > width {
-            break;
-        }
-        used += w;
-        kept.insert(0, ch);
-    }
-    format!("…{kept}")
+    format!("…{}", &text[kept_from(text, width.saturating_sub(1))..])
 }
 
 /// `text` cut to `width` columns from the front, since the end of a path is
@@ -62,19 +49,9 @@ pub fn keep_the_end(text: &str, hits: &[u32], width: usize) -> (String, Vec<u32>
     let head_chars = head.chars().count();
     let room = width.saturating_sub(head.width());
     // Kept from the end, leaving one column for the ellipsis.
-    let mut kept = 0;
-    let mut used = 1;
-    for ch in rest.chars().rev() {
-        let w = ch.width().unwrap_or(0);
-        if used + w > room {
-            break;
-        }
-        used += w;
-        kept += 1;
-    }
-    let rest_chars = rest.chars().count();
-    let dropped = rest_chars - kept;
-    let tail: String = rest.chars().skip(dropped).collect();
+    let from = kept_from(rest, room.saturating_sub(1));
+    let dropped = rest[..from].chars().count();
+    let tail = &rest[from..];
     let shown = format!("{head}…{tail}");
     // Positions in the head stay; in the tail they move left by the chars
     // dropped, less the one the ellipsis takes; in between they are gone.
@@ -92,6 +69,16 @@ pub fn keep_the_end(text: &str, hits: &[u32], width: usize) -> (String, Vec<u32>
         })
         .collect();
     (shown, moved)
+}
+
+/// Where the longest end of `text` that fits in `width` columns starts.
+fn kept_from(text: &str, width: usize) -> usize {
+    text.char_indices()
+        .rev()
+        .map(|(at, _)| at)
+        .take_while(|&at| text[at..].width() <= width)
+        .last()
+        .unwrap_or(text.len())
 }
 
 /// `text` cut to `width` columns in the middle, an ellipsis where the cut
@@ -134,6 +121,19 @@ pub fn cut_middle(text: &str, width: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_emoji_made_wide_by_its_selector_is_counted_as_drawn() {
+        // U+2764 U+FE0F: one column by its chars, two as drawn.
+        let heart = "a\\b\\\u{2764}\u{fe0f}x";
+        for width in 1..heart.width() {
+            assert!(tail(heart, width).width() <= width.max(1), "tail {width}");
+            assert!(fit(heart, width).width() <= width, "fit {width}");
+            let (shown, _) = keep_the_end(heart, &[], width);
+            assert!(shown.width() <= width.max(1), "keep_the_end {width}");
+        }
+        assert_eq!(tail(heart, 4), "…\u{2764}\u{fe0f}x");
+    }
 
     #[test]
     fn a_long_notice_keeps_what_happened_and_why() {
