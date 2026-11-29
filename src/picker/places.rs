@@ -8,7 +8,7 @@ use ratatui::text::Span;
 use ratatui::widgets::{List, ListItem, Paragraph, Wrap};
 use unicode_width::UnicodeWidthStr;
 
-use super::input::{PAGE, history_step, opens_keys};
+use super::input::{PAGE, history_step};
 use super::mouse::ListArea;
 use super::notice::Tone;
 use super::render::{RowMarks, draw_info, draw_prompt};
@@ -85,10 +85,6 @@ impl Picker {
         let Some(mode) = self.places else {
             return Outcome::Continue;
         };
-        // The list of keys opens over the list, which stays where it is.
-        if opens_keys(&key) {
-            return self.handle_shared_key(key).unwrap_or(Outcome::Continue);
-        }
         // The history moves the screen under the list, so the list gets out
         // of the way to show where that is. A step with nowhere to go says
         // so and leaves the list as it was.
@@ -152,7 +148,10 @@ impl Picker {
                 query.push(c);
                 self.set_places_query(&query);
             }
-            _ => {}
+            // Any other key goes to the keys every screen shares, with the
+            // list left open: the list of keys opens over it, and a key added
+            // there later works here without being listed again.
+            _ => return self.handle_shared_key(key).unwrap_or(Outcome::Continue),
         }
         Outcome::Continue
     }

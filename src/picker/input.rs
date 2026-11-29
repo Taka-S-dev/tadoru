@@ -38,7 +38,7 @@ fn ctrl_letter(key: &KeyEvent) -> Option<char> {
 /// Whether the key opens the panel of keys: Ctrl-Space, which some terminals
 /// send as a bare NUL, or F1, for where an input method takes Ctrl-Space to
 /// switch languages and it never arrives.
-pub(super) fn opens_keys(key: &KeyEvent) -> bool {
+fn opens_keys(key: &KeyEvent) -> bool {
     key.code == KeyCode::Null
         || key.code == KeyCode::F(1)
         || (key.code == KeyCode::Char(' ') && key.modifiers == KeyModifiers::CONTROL)
