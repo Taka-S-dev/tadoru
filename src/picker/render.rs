@@ -426,18 +426,25 @@ impl Picker {
 
         // Shift-Tab is named by where it leads, as Tab is in browse.
         let shift_tab = format!("S-Tab: {}", next_search(mode).label());
-        let hints = [
-            "Tab: browse",
-            "^Space/F1: keys",
-            &shift_tab,
-            "Enter: cd",
+        // Left widens the search to the folder above, named so the reader
+        // knows where it leads before pressing it. Left out at the top.
+        let left = self.root.parent().map(|parent| {
+            let name = parent.file_name().map_or_else(
+                || parent.display().to_string(),
+                |name| name.to_string_lossy().into_owned(),
+            );
+            format!("Left: {name}")
+        });
+        let mut hints = vec!["Tab: browse", "^Space/F1: keys", &shift_tab, "Enter: cd"];
+        hints.extend(left.as_deref());
+        hints.extend([
             "Right: browse it",
             "^S: favorites",
             "Esc: clear/exit",
             "^P: actions",
             "^B: pin",
             "F5: refresh",
-        ];
+        ]);
         let [prompt_area, info_area, header_area, rows_area] =
             self.draw_frame(frame, list_area, (mode, false), &hints);
         draw_prompt(frame, prompt_area, &self.query);
@@ -584,7 +591,7 @@ impl Picker {
             "Enter: cd",
             "Left: up",
             "Right: enter",
-            "Ctrl/Alt-Left/Right: history",
+            "^←/→: history",
             "^P: actions",
             "^B: pin",
         ];

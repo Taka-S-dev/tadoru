@@ -433,7 +433,7 @@ impl Picker {
             "Enter: cd",
             "Right: open",
             "Left: close",
-            "Ctrl/Alt-Left/Right: history",
+            "^←/→: history",
             "^P: actions",
             "^B: pin",
         ];

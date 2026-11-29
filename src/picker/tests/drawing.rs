@@ -444,3 +444,35 @@ fn a_folder_that_shows_nothing_says_why_without_a_row_for_it() {
     drop(picker);
     crate::testing::remove_tree(&root);
 }
+
+#[test]
+fn the_hints_name_the_history_keys_short_and_where_left_leads() {
+    let parent = crate::testing::temp_dir().join(format!("tadoru-lefthint-{}", std::process::id()));
+    let root = parent.join("inner");
+    std::fs::create_dir_all(&root).unwrap();
+    let bottom = |picker: &mut Picker, width: u16| screen_rows(picker, width, 12)[11].clone();
+
+    for tree in [false, true] {
+        let mut picker = test_picker(root.clone(), Mode::Browse);
+        picker.tree_view.shown = tree;
+        let line = bottom(&mut picker, 200);
+        assert!(line.contains("  ^←/→: history  "), "{line}");
+        assert!(!line.contains("Ctrl/Alt"), "{line}");
+    }
+
+    // A search names the folder Left widens it to.
+    let name = parent.file_name().unwrap().to_string_lossy().into_owned();
+    let mut picker = test_picker(root.clone(), Mode::Dirs);
+    let line = bottom(&mut picker, 240);
+    assert!(
+        line.contains(&format!("  Enter: cd  Left: {name}  ")),
+        "{line}"
+    );
+    // On a narrow screen it is one of the hints dropped whole, and the
+    // first ones stay.
+    let line = bottom(&mut picker, 60);
+    assert!(line.contains(" Tab: browse  "), "{line}");
+    assert!(!line.contains("Left:"), "{line}");
+    drop(picker);
+    crate::testing::remove_tree(&parent);
+}
