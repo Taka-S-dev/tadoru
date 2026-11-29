@@ -672,23 +672,9 @@ fn spawn_detached(mut command: Command) -> Result<()> {
 fn copy_path(target: &Path) -> Result<()> {
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        let mut command = Command::new(resolve("powershell", &config_dir()?)?);
-        command
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "$ErrorActionPreference = 'Stop'; Set-Clipboard -Value $env:TADORU_TARGET",
-            ])
-            .env("TADORU_TARGET", target)
-            .stdin(Stdio::null())
-            .creation_flags(0x08000000);
-        let output = command.output().map_err(|error| error.to_string())?;
-        if !output.status.success() {
-            return Err(String::from_utf8_lossy(&output.stderr).into_owned());
-        }
-        Ok(())
+        use std::os::windows::ffi::OsStrExt;
+        let text: Vec<u16> = target.as_os_str().encode_wide().chain([0]).collect();
+        windows_clipboard::set_text(&text).map_err(|error| format!("clipboard: {error}"))
     }
     #[cfg(not(windows))]
     {
@@ -718,6 +704,97 @@ fn copy_path(target: &Path) -> Result<()> {
         } else {
             Err(format!("{program}: {status}"))
         }
+    }
+}
+
+/// Puts text on the Windows clipboard through the Win32 API, so copying a
+/// path starts no helper process and does not hold up the screen.
+#[cfg(windows)]
+mod windows_clipboard {
+    use std::ffi::c_void;
+    use std::io;
+    use std::time::Duration;
+
+    const CF_UNICODETEXT: u32 = 13;
+    const GMEM_MOVEABLE: u32 = 0x0002;
+    /// Another program may hold the clipboard for a moment, as clipboard
+    /// history and remote desktop do. Wait for it briefly, then give up.
+    const OPEN_ATTEMPTS: u32 = 10;
+    const OPEN_RETRY: Duration = Duration::from_millis(10);
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn OpenClipboard(owner: *mut c_void) -> i32;
+        fn EmptyClipboard() -> i32;
+        fn SetClipboardData(format: u32, memory: *mut c_void) -> *mut c_void;
+        fn CloseClipboard() -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GlobalAlloc(flags: u32, bytes: usize) -> *mut c_void;
+        fn GlobalLock(memory: *mut c_void) -> *mut c_void;
+        fn GlobalUnlock(memory: *mut c_void) -> i32;
+        fn GlobalFree(memory: *mut c_void) -> *mut c_void;
+    }
+
+    /// Closes the clipboard when dropped, on every return path.
+    struct Opened;
+
+    impl Drop for Opened {
+        fn drop(&mut self) {
+            // SAFETY: only built after OpenClipboard succeeded on this thread.
+            unsafe { CloseClipboard() };
+        }
+    }
+
+    fn open() -> io::Result<Opened> {
+        for attempt in 1..=OPEN_ATTEMPTS {
+            // SAFETY: a null owner ties the open clipboard to this task.
+            if unsafe { OpenClipboard(std::ptr::null_mut()) } != 0 {
+                return Ok(Opened);
+            }
+            if attempt < OPEN_ATTEMPTS {
+                std::thread::sleep(OPEN_RETRY);
+            }
+        }
+        Err(io::Error::last_os_error())
+    }
+
+    /// Replaces the clipboard with `text`, UTF-16 that ends in a NUL.
+    pub fn set_text(text: &[u16]) -> io::Result<()> {
+        debug_assert_eq!(text.last(), Some(&0));
+        let _opened = open()?;
+        // SAFETY: the clipboard is open on this thread until _opened drops.
+        if unsafe { EmptyClipboard() } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let bytes = std::mem::size_of_val(text);
+        // SAFETY: a plain allocation; the result is checked for null.
+        let memory = unsafe { GlobalAlloc(GMEM_MOVEABLE, bytes) };
+        if memory.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: memory is a live movable block of `bytes` bytes. It is
+        // locked to copy the text in and unlocked before it is handed over.
+        unsafe {
+            let locked = GlobalLock(memory).cast::<u16>();
+            if locked.is_null() {
+                let error = io::Error::last_os_error();
+                GlobalFree(memory);
+                return Err(error);
+            }
+            std::ptr::copy_nonoverlapping(text.as_ptr(), locked, text.len());
+            GlobalUnlock(memory);
+        }
+        // SAFETY: on success the system owns memory from here on.
+        if unsafe { SetClipboardData(CF_UNICODETEXT, memory) }.is_null() {
+            let error = io::Error::last_os_error();
+            // SAFETY: SetClipboardData failed, so memory is still ours to free.
+            unsafe { GlobalFree(memory) };
+            return Err(error);
+        }
+        Ok(())
     }
 }
 
@@ -1055,6 +1132,40 @@ mod tests {
         assert_eq!(
             String::from_utf8(output.stdout).unwrap().trim(),
             format!("captured={}", target.display())
+        );
+    }
+
+    /// Overwrites the clipboard, so it runs only when asked for:
+    /// `cargo test copy_puts -- --ignored`.
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn copy_puts_the_path_on_the_clipboard_without_a_helper_process() {
+        use std::os::windows::process::CommandExt;
+        let target = Path::new(r"C:\日本語 & %PATH% ! ^\space dir");
+        let started = std::time::Instant::now();
+        copy_path(target).unwrap();
+        let elapsed = started.elapsed();
+        let output = Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-Clipboard -Raw",
+            ])
+            .stdin(Stdio::null())
+            .creation_flags(0x08000000)
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap().trim_end(),
+            target.to_str().unwrap()
+        );
+        // A helper process took several hundred milliseconds; the API call
+        // takes about one, plus a short wait if another program holds it.
+        assert!(
+            elapsed < std::time::Duration::from_millis(150),
+            "{elapsed:?}"
         );
     }
 }
