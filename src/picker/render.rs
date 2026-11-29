@@ -621,7 +621,12 @@ impl Picker {
         if let Some(dir) = dir
             && let Some((_, names)) = self.preview.as_ref().filter(|(p, _)| p == &dir)
         {
-            preview_paths.extend(names.iter().map(|name| dir.join(name)));
+            preview_paths.extend(
+                names
+                    .iter()
+                    .take(preview_area.height as usize)
+                    .map(|name| dir.join(name)),
+            );
             let rows: Vec<ListItem> = names
                 .iter()
                 .take(preview_area.height as usize)
@@ -735,7 +740,11 @@ impl Picker {
                 )
             })
             .collect();
-        let paths: Vec<PathBuf> = names.iter().map(|name| dir.join(name)).collect();
+        let paths: Vec<PathBuf> = names
+            .iter()
+            .take(inner.height as usize)
+            .map(|name| dir.join(name))
+            .collect();
         frame.render_widget(List::new(items), inner);
         self.record_paths(inner, paths);
     }
