@@ -753,6 +753,23 @@ impl Picker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_prompt_cursor_follows_wide_characters_and_stays_in_the_row() {
+        use ratatui::backend::{Backend, TestBackend};
+        let cursor = |width: u16, text: &str| {
+            let mut terminal = ratatui::Terminal::new(TestBackend::new(width, 1)).unwrap();
+            terminal
+                .draw(|frame| draw_prompt(frame, frame.area(), text))
+                .unwrap();
+            terminal.backend_mut().get_cursor_position().unwrap().x
+        };
+        // Two columns for each of these, after "> ".
+        assert_eq!(cursor(20, "ab"), 4);
+        assert_eq!(cursor(20, "日本"), 6);
+        // A query longer than the row leaves the cursor on its last column.
+        assert_eq!(cursor(5, "日本語"), 4);
+    }
     use ratatui::style::Color;
 
     #[test]

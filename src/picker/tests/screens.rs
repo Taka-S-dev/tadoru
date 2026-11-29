@@ -173,6 +173,14 @@ fn left_at_the_top_of_a_drive_lists_the_drives() {
             .unwrap()
             .starts_with("Nothing selected")
     );
+    assert_eq!(picker.notice.tone(), Some(Tone::Problem));
+
+    // The tree cannot search the list of drives, and says so in red.
+    picker.browser().set_filter("");
+    picker.toggle_tree();
+    picker.set_tree_query("x");
+    assert_eq!(picker.notice.text(), Some("Open a drive to search it"));
+    assert_eq!(picker.notice.tone(), Some(Tone::Problem));
 }
 
 #[test]

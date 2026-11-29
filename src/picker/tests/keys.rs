@@ -311,3 +311,47 @@ fn opening_a_path_elsewhere_always_reports_what_happened() {
     assert_eq!(picker.notice.tone(), Some(Tone::Problem));
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn every_request_that_does_nothing_is_shown_as_a_problem() {
+    let root = crate::testing::temp_dir().join(format!("tadoru-refusals-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("gone")).unwrap();
+    // Nothing here may reach the real favorites, even when a check fails.
+    let config = root.with_extension("config");
+    std::fs::create_dir_all(&config).unwrap();
+    let _config = crate::testing::config_dir(&config);
+    let ctrl = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
+    let refused = |picker: &Picker, starts: &str| {
+        let text = picker.notice.text().unwrap_or_default().to_owned();
+        assert!(text.starts_with(starts), "{text}");
+        assert_eq!(picker.notice.tone(), Some(Tone::Problem), "{text}");
+    };
+
+    // Pinning or naming with nothing selected: there are no favorites yet.
+    let mut picker = test_picker(root.clone(), Mode::Favorites);
+    picker.source().settle();
+    picker.handle_key(ctrl('b'));
+    refused(&picker, "Nothing selected");
+    picker.notice.clear();
+    picker.handle_key(ctrl('n'));
+    refused(&picker, "Nothing selected");
+
+    // A folder that went away after it was listed.
+    let mut picker = test_picker(root.clone(), Mode::Browse);
+    assert_eq!(picker.selected_path(), Some(root.join("gone")));
+    std::fs::remove_dir(root.join("gone")).unwrap();
+    assert_eq!(picker.selected_existing(), None);
+    refused(&picker, "Not there any more");
+
+    // Up from the top of a drive, and back with nowhere to go back to.
+    // Favorites is used because it scans nothing.
+    let top = root.ancestors().last().unwrap().to_path_buf();
+    let mut picker = test_picker(top, Mode::Favorites);
+    picker.navigate(Nav::Up);
+    refused(&picker, "Already at the top");
+    picker.navigate(Nav::Back);
+    refused(&picker, "No earlier search location");
+
+    crate::testing::remove_tree(&root);
+    crate::testing::remove_tree(&config);
+}

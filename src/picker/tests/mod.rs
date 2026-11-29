@@ -9,7 +9,9 @@ mod screens;
 mod search;
 mod tree;
 
-use std::path::{Path, PathBuf};
+#[cfg(windows)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
@@ -20,11 +22,11 @@ use super::header::tabs;
 use super::input::ERASE_PAUSE;
 use super::mouse::ListArea;
 use super::notice::Tone;
+#[cfg(windows)]
+use super::opening_screen;
 use super::render::list_dir;
 use super::source::{Source, TICK_MS};
-use super::{
-    Nav, Outcome, Picker, browse_reveal, first_search, mode_index, next_search, opening_screen,
-};
+use super::{Nav, Outcome, Picker, browse_reveal, first_search, mode_index, next_search};
 use crate::Mode;
 use crate::browse::Browser;
 use crate::config::Config;
