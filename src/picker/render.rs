@@ -205,14 +205,25 @@ pub(super) fn with_preview(area: Rect) -> (Rect, Option<Rect>) {
 }
 
 /// The line a preview shows in place of a listing: dim while the folder is
-/// being read, and why when it cannot be. None once it has been read.
+/// being read, why when it cannot be, and `(empty)` for a folder with
+/// nothing in it. None once there is something to list.
 fn listing_note(listing: &Listing) -> Option<ListItem<'static>> {
     let text = match listing {
+        Listing::Ready(items) if items.is_empty() => "(empty)".to_string(),
         Listing::Ready(_) => return None,
         Listing::Reading => "· reading…".to_string(),
         Listing::Failed(why) => format!("(unreadable: {why})"),
     };
     Some(ListItem::new(Line::styled(text, theme::MUTED)))
+}
+
+/// The word a folder that shows nothing has in its place, dimmed and set in
+/// by the width of the pointer, as the rows around it are.
+pub(super) fn draw_blank(frame: &mut ratatui::Frame, area: Rect, text: &str) {
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(format!("  {text}"), theme::MUTED))),
+        area,
+    );
 }
 
 /// What a search that found nothing says in place of its list: what was
@@ -685,6 +696,9 @@ impl Picker {
             })
             .collect();
         frame.render_widget(List::new(rows), current_area);
+        if let Some(blank) = browser.blank() {
+            draw_blank(frame, current_area, blank);
+        }
         // The separator to its right is the track, for the same reason as
         // in the search list.
         if sep2.width > 0 {

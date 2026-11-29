@@ -486,6 +486,13 @@ impl Picker {
                 } else {
                     Span::raw("  ")
                 };
+                // An open folder with nothing under it says why on its own
+                // row, so no row is added that could be selected.
+                let blank = node
+                    .blank
+                    .filter(|_| node.open)
+                    .map(|text| format!("  {text}"));
+                let room = room.saturating_sub(blank.as_ref().map_or(0, |text| text.width()));
                 let mut line = Line::from(
                     vec![
                         pointer,
@@ -497,6 +504,7 @@ impl Picker {
                         &fit(&node.label, room),
                         found_marks.get(&node.path).map_or(&[], Vec::as_slice),
                     ))
+                    .chain(blank.map(|text| Span::styled(text, theme::MUTED)))
                     .collect::<Vec<_>>(),
                 );
                 push_note(&mut line, &node.note, width);

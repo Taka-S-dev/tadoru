@@ -111,10 +111,62 @@ fn name_in_parent(path: &Path) -> Option<String> {
     drive_name(path).or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned()))
 }
 
+/// How reading a folder went. A folder that shows nothing may be empty, or
+/// closed to this user, or gone since it was listed, and the three call for
+/// different things, so the screen says which.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ReadState {
+    #[default]
+    Read,
+    Denied,
+    Missing,
+    Failed,
+}
+
+impl ReadState {
+    fn of(error: &std::io::Error) -> Self {
+        match error.kind() {
+            std::io::ErrorKind::PermissionDenied => Self::Denied,
+            std::io::ErrorKind::NotFound => Self::Missing,
+            _ => Self::Failed,
+        }
+    }
+
+    /// What is shown in place of the contents of a folder that shows nothing.
+    pub fn blank(self) -> &'static str {
+        match self {
+            Self::Read => "(empty)",
+            Self::Denied => "(access denied)",
+            Self::Missing => "(no longer exists)",
+            Self::Failed => "(unreadable)",
+        }
+    }
+}
+
+/// What a folder holds, and how reading it went.
+#[derive(Debug, Default)]
+pub struct Listing {
+    pub items: Vec<Item>,
+    pub state: ReadState,
+}
+
+impl Listing {
+    /// What to show in place of the contents, when there are none.
+    pub fn blank(&self) -> Option<&'static str> {
+        self.items.is_empty().then(|| self.state.blank())
+    }
+}
+
 /// Directory contents, directories first, each group sorted case-insensitively.
-pub fn read_dir(dir: &Path) -> Vec<Item> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
+pub fn read_dir(dir: &Path) -> Listing {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) => {
+            return Listing {
+                items: Vec::new(),
+                state: ReadState::of(&error),
+            };
+        }
     };
     let mut items: Vec<Item> = entries
         .flatten()
@@ -122,13 +174,19 @@ pub fn read_dir(dir: &Path) -> Vec<Item> {
         .map(|e| Item::of(&e))
         .collect();
     items.sort_by_cached_key(|i| (!i.is_dir, i.name.to_lowercase()));
-    items
+    Listing {
+        items,
+        state: ReadState::Read,
+    }
 }
 
 /// What a folder holds, or the drives for the empty path above them.
-pub fn listing(dir: &Path) -> Vec<Item> {
+pub fn listing(dir: &Path) -> Listing {
     if dir.as_os_str().is_empty() {
-        drives()
+        Listing {
+            items: drives(),
+            state: ReadState::Read,
+        }
     } else {
         read_dir(dir)
     }
@@ -149,6 +207,8 @@ pub struct Browser {
     /// following every step and leaving the selection pinned to one edge.
     pub first: usize,
     items: Vec<Item>,
+    /// How reading `cwd` went, for when `items` is empty.
+    state: ReadState,
     pub filter: String,
     rows: Vec<Row>,
     pub selected: usize,
@@ -171,6 +231,7 @@ impl Browser {
             cwd: PathBuf::new(),
             first: 0,
             items: Vec::new(),
+            state: ReadState::Read,
             filter: String::new(),
             rows: Vec::new(),
             selected: 0,
@@ -202,6 +263,12 @@ impl Browser {
 
     pub fn items(&self) -> &[Item] {
         &self.items
+    }
+
+    /// What the middle column shows when the folder holds nothing to list:
+    /// whether it is empty, closed to this user, or gone.
+    pub fn blank(&self) -> Option<&'static str> {
+        self.items.is_empty().then(|| self.state.blank())
     }
 
     pub fn rows(&self) -> &[Row] {
@@ -298,10 +365,12 @@ impl Browser {
     }
 
     fn load_state(&mut self, dir: PathBuf, reselect: Option<&str>) {
-        self.items = listing(&dir);
+        let read = listing(&dir);
+        self.items = read.items;
+        self.state = read.state;
         self.cwd = dir;
         self.parent = self.parent_dir().map(|parent| {
-            let items = listing(&parent);
+            let items = listing(&parent).items;
             let here = name_in_parent(&self.cwd);
             let pos = here.and_then(|h| items.iter().position(|i| i.name == h));
             (items, pos)
@@ -457,6 +526,28 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_that_shows_nothing_says_whether_it_is_empty_closed_or_gone() {
+        let root = fixture("read-state");
+        let empty = root.join("void");
+        std::fs::create_dir_all(&empty).unwrap();
+        assert_eq!(read_dir(&empty).blank(), Some("(empty)"));
+        assert_eq!(read_dir(&root).blank(), None, "it holds something");
+        let gone = root.join("gone");
+        assert_eq!(read_dir(&gone).state, ReadState::Missing);
+        assert_eq!(read_dir(&gone).blank(), Some("(no longer exists)"));
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert_eq!(ReadState::of(&denied).blank(), "(access denied)");
+
+        // Browse keeps it for the folder it is in, refreshed with it.
+        let mut browser = Browser::new(empty.clone());
+        assert_eq!(browser.blank(), Some("(empty)"));
+        std::fs::remove_dir(&empty).unwrap();
+        browser.refresh();
+        assert_eq!(browser.blank(), Some("(no longer exists)"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn cached_listings_refresh_without_losing_filter_or_selection() {

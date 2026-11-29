@@ -376,3 +376,71 @@ fn the_no_match_lines_keep_the_end_of_a_long_path() {
     assert!(text.iter().all(|line| line.width() <= 40), "{text:?}");
     assert_eq!(lines[0].style, theme::MUTED);
 }
+
+#[test]
+fn a_folder_that_shows_nothing_says_why_without_a_row_for_it() {
+    let root = crate::testing::temp_dir().join(format!("tadoru-blank-{}", std::process::id()));
+    let empty = root.join("empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    std::fs::write(root.join("file.txt"), "").unwrap();
+    let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+
+    // The preview column of browse, with the empty folder selected. Nothing
+    // there can be clicked as if it were a name inside it.
+    let mut picker = test_picker(root.clone(), Mode::Browse);
+    assert_eq!(picker.browser().selected_path(), Some(empty.clone()));
+    picker.refresh_preview();
+    let text = screen_rows(&mut picker, 100, 12).join("\n");
+    assert!(text.contains("(empty)"), "{text}");
+    assert!(
+        !picker
+            .hits
+            .paths
+            .iter()
+            .any(|(_, path)| path.starts_with(&empty)),
+        "{:?}",
+        picker.hits.paths
+    );
+
+    // The middle column, once inside: no row to select.
+    picker.handle_key(key(KeyCode::Right));
+    assert_eq!(picker.browser().cwd, empty);
+    let text = screen_rows(&mut picker, 100, 12).join("\n");
+    assert!(text.contains("(empty)"), "{text}");
+    assert_eq!(picker.hits.rows.count, 0);
+
+    // Gone since it was listed: F5 says so rather than showing it empty.
+    std::fs::remove_dir(&empty).unwrap();
+    picker.handle_key(key(KeyCode::F(5)));
+    let text = screen_rows(&mut picker, 100, 12).join("\n");
+    assert!(text.contains("(no longer exists)"), "{text}");
+    drop(picker);
+    std::fs::create_dir_all(&empty).unwrap();
+
+    // The tree says it on the folder's own row, which adds no row.
+    let mut picker = test_picker(root.clone(), Mode::Browse);
+    picker.tree_view.shown = true;
+    let rows = picker.tree().nodes().len();
+    picker.tree().selected = 1;
+    assert_eq!(picker.tree().selected_node().path, empty);
+    picker.handle_key(key(KeyCode::Right));
+    assert!(picker.tree().nodes()[1].open);
+    assert_eq!(picker.tree().nodes().len(), rows);
+    let screen = screen_rows(&mut picker, 100, 12);
+    assert!(
+        screen
+            .iter()
+            .any(|row| row.contains("empty") && row.contains("(empty)")),
+        "{}",
+        screen.join("\n")
+    );
+    // A search's preview pane says it too.
+    let mut picker = test_picker(root.clone(), Mode::Dirs);
+    picker.set_query("empty");
+    picker.source().settle();
+    picker.refresh_preview();
+    let text = screen_rows(&mut picker, 100, 12).join("\n");
+    assert!(text.contains("(empty)"), "{text}");
+    drop(picker);
+    crate::testing::remove_tree(&root);
+}

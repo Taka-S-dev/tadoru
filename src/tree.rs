@@ -23,6 +23,9 @@ pub struct Node {
     /// Shown only because something below it matched a search, so drawn
     /// dimmed.
     pub dim: bool,
+    /// For an open folder with nothing under it: whether it is empty,
+    /// closed to this user, or gone, as reading it found.
+    pub blank: Option<&'static str>,
 }
 
 pub struct Tree {
@@ -39,7 +42,9 @@ impl Tree {
     /// it is one of those; the root line otherwise.
     pub fn new(root: PathBuf, select: Option<&Path>) -> Self {
         let mut nodes = vec![root_node(&root)];
-        nodes.extend(children(&root, 1));
+        let (below, blank) = children(&root, 1);
+        nodes[0].blank = blank;
+        nodes.extend(below);
         let selected = select
             .and_then(|path| nodes.iter().position(|node| node.path == path))
             .unwrap_or(0);
@@ -199,7 +204,7 @@ impl Tree {
         let mut old = std::mem::take(&mut self.nodes).into_iter();
         let mut nodes = vec![root_node(&parent)];
         let mut selected = 0;
-        for mut node in children(&parent, 1) {
+        for mut node in children(&parent, 1).0 {
             if node.path == old_root {
                 selected = nodes.len();
                 node.open = true;
@@ -229,7 +234,9 @@ impl Tree {
             .collect();
         let selected = self.nodes[self.selected].path.clone();
         self.nodes = vec![root_node(&self.root)];
-        self.nodes.extend(children(&self.root, 1));
+        let (below, blank) = children(&self.root, 1);
+        self.nodes[0].blank = blank;
+        self.nodes.extend(below);
         let mut i = 1;
         while i < self.nodes.len() {
             if self.nodes[i].is_dir && open.contains(&self.nodes[i].path) {
@@ -250,8 +257,9 @@ impl Tree {
         if !node.is_dir || node.open {
             return;
         }
-        let below = children(&node.path, node.depth + 1);
+        let (below, blank) = children(&node.path, node.depth + 1);
         self.nodes[index].open = true;
+        self.nodes[index].blank = blank;
         self.nodes.splice(index + 1..index + 1, below);
         self.relayout();
     }
@@ -320,11 +328,17 @@ fn root_node(root: &Path) -> Node {
         open: true,
         guide: String::new(),
         dim: false,
+        blank: None,
     }
 }
 
-fn children(dir: &Path, depth: usize) -> Vec<Node> {
-    listing(dir)
+/// The rows for what `dir` holds, and what to say on its own row when that
+/// is nothing.
+fn children(dir: &Path, depth: usize) -> (Vec<Node>, Option<&'static str>) {
+    let read = listing(dir);
+    let blank = read.blank();
+    let nodes = read
+        .items
         .into_iter()
         .map(|item| Node {
             path: dir.join(&item.name),
@@ -335,8 +349,10 @@ fn children(dir: &Path, depth: usize) -> Vec<Node> {
             open: false,
             guide: String::new(),
             dim: false,
+            blank: None,
         })
-        .collect()
+        .collect();
+    (nodes, blank)
 }
 
 /// Puts the rows under `dir` in tree order, each followed by what is under
@@ -362,6 +378,7 @@ fn emit(
             is_dir,
             depth,
             guide: String::new(),
+            blank: None,
         });
         emit(&path, depth + 1, below, matched, nodes);
     }
