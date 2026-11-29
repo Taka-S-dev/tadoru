@@ -154,11 +154,15 @@ impl Picker {
             KeysDecision::Run(command) => {
                 self.keys = None;
                 match command {
+                    // Another screen, so a list of places open over this one
+                    // closes, as it does for the shortcuts these rows name.
                     Command::Go(mode) => {
+                        self.places = None;
                         self.switch_to(mode);
                         Outcome::Continue
                     }
                     Command::ToggleTree => {
+                        self.places = None;
                         self.toggle_tree();
                         Outcome::Continue
                     }

@@ -167,8 +167,9 @@ pub fn run(
     if matches!(args.mode, Mode::Recent | Mode::Favorites) {
         picker.mode = Mode::Browse;
         picker.browser = Some(Browser::new(picker.root.clone()));
-        picker.places_query = std::mem::take(&mut picker.query);
+        let query = std::mem::take(&mut picker.query);
         picker.open_places(args.mode);
+        picker.set_places_query(&query);
     }
     let result = picker.run_tui()?;
     // An action that ended the run with cd hands over its folder as it is.
@@ -630,7 +631,14 @@ impl Picker {
             self.set_root(root);
             return;
         }
+        // A search typed in the tree goes on under the new top, as a search
+        // in dirs or files does.
+        let query =
+            (self.in_tree() && self.tree_view.searching()).then(|| self.tree_view.query.clone());
         self.browser().climb_to(&root);
+        if let Some(query) = query {
+            self.set_tree_query(&query);
+        }
     }
 
     fn reload_pinned(&mut self) {

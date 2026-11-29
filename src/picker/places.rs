@@ -85,10 +85,12 @@ impl Picker {
         let Some(mode) = self.places else {
             return Outcome::Continue;
         };
-        // The history moves the screen under the list, so the list gets out
-        // of the way to show where that is. A step with nowhere to go says
-        // so and leaves the list as it was.
-        if history_step(&key).is_some() {
+        // The history and Ctrl-G move the screen under the list, so the list
+        // gets out of the way to show where that is. A step with nowhere to
+        // go says so and leaves the list as it was.
+        let to_repository =
+            key.code == KeyCode::Char('g') && key.modifiers.contains(KeyModifiers::CONTROL);
+        if history_step(&key).is_some() || to_repository {
             let open = self.places.take();
             let outcome = self.handle_key(key);
             if self.notice.tone() == Some(Tone::Problem) {

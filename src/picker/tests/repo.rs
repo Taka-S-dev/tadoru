@@ -88,3 +88,48 @@ fn in_browse_ctrl_g_goes_up_with_the_folder_it_came_through_selected() {
     drop(picker);
     crate::testing::remove_tree(&base);
 }
+
+#[test]
+fn ctrl_g_in_a_tree_search_searches_again_from_the_new_top() {
+    let (base, _outer, inner) = nested_repositories("repo-tree-search");
+    let deep = inner.join("src").join("deep");
+    let mut picker = picker_at(deep, Mode::Browse);
+    picker.toggle_tree();
+    picker.set_tree_query("needle");
+    assert!(picker.tree_view.searching());
+
+    picker.handle_key(ctrl_g());
+    assert_eq!(picker.browser().cwd, inner);
+    assert_eq!(picker.tree_view.query, "needle");
+    assert!(picker.tree_view.searching());
+    assert_eq!(picker.tree().root, inner);
+    drop(picker);
+    crate::testing::remove_tree(&base);
+}
+
+#[test]
+fn ctrl_g_and_the_rows_of_the_keys_close_a_list_of_places() {
+    let (base, _outer, inner) = nested_repositories("repo-places");
+    let config = base.join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    let _config = crate::testing::config_dir(&config);
+    let deep = inner.join("src").join("deep");
+
+    // Ctrl-G moves the screen under the list, so the list makes way.
+    let mut picker = picker_at(deep.clone(), Mode::Browse);
+    picker.open_places(Mode::Favorites);
+    picker.handle_key(ctrl_g());
+    assert!(picker.places.is_none());
+    assert_eq!(picker.browser().cwd, inner);
+
+    // A row of the keys that changes screen closes it as its shortcut does.
+    let mut picker = picker_at(deep, Mode::Browse);
+    picker.open_places(Mode::Favorites);
+    picker.handle_key(KeyEvent::new(KeyCode::F(1), KeyModifiers::NONE));
+    assert!(picker.keys.is_some());
+    picker.handle_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::NONE));
+    assert!(picker.places.is_none());
+    assert_eq!(picker.mode, Mode::Files);
+    drop(picker);
+    crate::testing::remove_tree(&base);
+}
