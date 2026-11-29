@@ -126,6 +126,10 @@ pub(super) struct Preview {
     cache: VecDeque<(PathBuf, Answer)>,
     /// Since when the worker has been silent while a listing is awaited.
     waiting_since: Option<Instant>,
+    /// The folder whose request started that wait, when it is known to be
+    /// the one the worker is on. Another folder asked for since is queued
+    /// behind it.
+    waiting_for: Option<PathBuf>,
     same_frame: Duration,
     stuck: Duration,
 }
@@ -145,6 +149,7 @@ impl Preview {
             current: None,
             cache: VecDeque::new(),
             waiting_since: None,
+            waiting_for: None,
             // The tests that draw a real folder after asking for it need it
             // to be there, however busy the machine running them is. The
             // ones about slow reads set their own wait.
@@ -185,8 +190,9 @@ impl Preview {
             return true;
         };
         if let Some(answer) = self.cached(&dir) {
+            // The worker may still be stuck on another folder, so the wait
+            // goes on being timed.
             self.current = Some((dir, answer.into()));
-            self.waiting_since = None;
             return true;
         }
         self.current = Some((dir.clone(), Listing::Reading));
@@ -226,6 +232,15 @@ impl Preview {
                 }
             }
         }
+        // A folder queued behind a read that does not answer is handed to a
+        // new worker, even when nothing else is asked for meanwhile.
+        if let (Some(since), Some((dir, Listing::Reading))) = (self.waiting_since, &self.current)
+            && since.elapsed() >= self.stuck
+            && self.waiting_for.as_ref() != Some(dir)
+        {
+            let dir = dir.clone();
+            self.request(dir);
+        }
         changed
     }
 
@@ -260,9 +275,13 @@ impl Preview {
             Some(since) if now.duration_since(since) >= self.stuck => {
                 self.worker = None;
                 self.waiting_since = Some(now);
+                self.waiting_for = Some(dir.clone());
             }
             Some(_) => {}
-            None => self.waiting_since = Some(now),
+            None => {
+                self.waiting_since = Some(now);
+                self.waiting_for = Some(dir.clone());
+            }
         }
         let mut request = Request {
             dir,
@@ -296,14 +315,24 @@ impl Preview {
 
     /// Takes in one answer. Says whether it was for the folder on screen.
     fn accept(&mut self, done: Done) -> bool {
-        if done.generation != self.generation {
-            // Too late to be shown, but a sign the worker is not stuck.
+        let on_screen = matches!(
+            &self.current,
+            Some((dir, Listing::Reading)) if *dir == done.dir
+        );
+        if done.generation != self.generation && !on_screen {
+            // Too late to be shown, but a sign the worker is not stuck, and
+            // still what the folder holds.
             if self.waiting_since.is_some() {
                 self.waiting_since = Some(Instant::now());
+                self.waiting_for = None;
+            }
+            if done.answer.is_ok() {
+                self.remember(done.dir, done.answer);
             }
             return false;
         }
         self.waiting_since = None;
+        self.waiting_for = None;
         self.remember(done.dir.clone(), done.answer.clone());
         self.current = Some((done.dir, done.answer.into()));
         true
@@ -313,6 +342,7 @@ impl Preview {
     fn lost(&mut self) -> bool {
         self.worker = None;
         self.waiting_since = None;
+        self.waiting_for = None;
         self.fail("reading stopped".into())
     }
 
@@ -447,7 +477,7 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_for_a_folder_already_left_is_dropped() {
+    fn an_answer_for_a_folder_already_left_is_kept_but_not_shown() {
         let (reader, open) = gated();
         let mut preview =
             Preview::new(reader).with_waits(Duration::from_millis(16), Duration::from_secs(60));
@@ -460,9 +490,43 @@ mod tests {
         settle(&mut preview, &next);
         assert_eq!(names(preview.listing(&next)), ["next"]);
         assert_eq!(preview.listing(&slow), None);
-        // Nor was it kept for later: coming back asks again.
-        assert!(preview.cached(&slow).is_none());
+        // It is still what the folder holds, so coming back shows it.
+        assert!(preview.cached(&slow).is_some());
         assert!(preview.cached(&next).is_some());
+    }
+
+    #[test]
+    fn a_folder_queued_behind_a_read_that_never_ends_still_loads() {
+        // "dead" never answers, as a share that went away; the rest do.
+        let reader: Reader = Arc::new(|dir: &Path| {
+            if dir == Path::new("dead") {
+                loop {
+                    std::thread::park();
+                }
+            }
+            Ok(vec![item(&dir.display().to_string(), false)])
+        });
+        let mut preview =
+            Preview::new(reader).with_waits(Duration::from_millis(16), Duration::from_millis(50));
+        let (dead, next, seen) = (
+            PathBuf::from("dead"),
+            PathBuf::from("next"),
+            PathBuf::from("seen"),
+        );
+        preview.show(Some(seen.clone()));
+        preview.show(Some(dead.clone()));
+        // A folder seen before shows at once, and does not hide that the
+        // worker is still stuck.
+        preview.show(Some(seen.clone()));
+        preview.show(Some(next.clone()));
+        assert_eq!(preview.listing(&next), Some(&Listing::Reading));
+        // Nothing else is asked for: the wait alone moves it to a new worker.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while preview.listing(&next) == Some(&Listing::Reading) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+            preview.poll();
+        }
+        assert_eq!(names(preview.listing(&next)), ["next"]);
     }
 
     #[test]
