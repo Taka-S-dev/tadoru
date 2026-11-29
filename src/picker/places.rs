@@ -154,7 +154,9 @@ impl Picker {
         // Nearly the whole width: the rows are paths, and the end of a path
         // is what tells places apart. The screen under it still shows its
         // prompt and where it is, which is all the list needs of it.
-        let width = (area.width * 9 / 10).clamp(40.min(area.width), area.width.saturating_sub(4));
+        // On a screen too narrow for 40 columns it takes what there is.
+        let widest = area.width.saturating_sub(4);
+        let width = (area.width * 9 / 10).clamp(40.min(widest), widest);
         // Tall enough for what there is, up to two fifths of the screen, and
         // never so short that an empty list has no room for its message.
         let rows = (count.max(1) as u16).min(area.height * 2 / 5).max(3);

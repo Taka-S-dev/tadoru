@@ -281,3 +281,23 @@ fn history_errors_are_visible_on_entry_and_mode_switch_but_empty_history_is_dist
         }
     }
 }
+
+#[test]
+fn the_lists_of_places_open_on_any_width_of_screen() {
+    use ratatui::backend::TestBackend;
+    let root =
+        crate::testing::temp_dir().join(format!("tadoru-places-narrow-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let mut picker = test_picker(root.clone(), Mode::Dirs);
+    picker.open_places(Mode::Favorites);
+    // A list narrower than the 40 columns it asks for still draws.
+    for width in 0..60 {
+        for height in [0, 3, 10] {
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            terminal
+                .draw(|frame| picker.render(frame.area(), frame))
+                .unwrap();
+        }
+    }
+    crate::testing::remove_tree(&root);
+}
