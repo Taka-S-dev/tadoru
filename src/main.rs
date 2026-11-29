@@ -6,6 +6,7 @@ mod favorites;
 mod icons;
 mod key_menu;
 mod keys;
+mod link;
 mod names;
 mod open;
 mod picker;

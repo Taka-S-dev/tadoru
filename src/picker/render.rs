@@ -59,6 +59,21 @@ pub(super) fn browse_row(
     width: usize,
     marks: RowMarks,
 ) -> ListItem<'static> {
+    ListItem::new(browse_line(
+        label, is_dir, current, side, hits, width, marks,
+    ))
+}
+
+/// A browse row as a line, so that more can follow the name.
+fn browse_line(
+    label: &str,
+    is_dir: bool,
+    current: bool,
+    side: bool,
+    hits: &[u32],
+    width: usize,
+    marks: RowMarks,
+) -> Line<'static> {
     let icon = marks.prefix(label, is_dir);
     let icon = if width >= 2 + icon.width() { icon } else { "" };
     let text = fit(label, width.saturating_sub(2 + icon.width()));
@@ -80,7 +95,38 @@ pub(super) fn browse_row(
     if !icon.is_empty() {
         line.spans.insert(1, icons::span(icon));
     }
-    ListItem::new(line.style(style))
+    line.style(style)
+}
+
+/// A row of browse's own items, followed by where it leads when it is a link.
+fn item_row(
+    item: &browse::Item,
+    current: bool,
+    side: bool,
+    hits: &[u32],
+    width: usize,
+    marks: RowMarks,
+) -> ListItem<'static> {
+    let mut line = browse_line(
+        &item.label(),
+        item.is_dir,
+        current,
+        side,
+        hits,
+        width,
+        marks,
+    );
+    push_note(&mut line, &item.note(), width);
+    ListItem::new(line)
+}
+
+/// Adds where a link leads after a row's name, dimmed and cut to the columns
+/// left in `width`, so the name itself is never shortened for it.
+pub(super) fn push_note(line: &mut Line<'static>, note: &str, width: usize) {
+    let room = width.saturating_sub(line.width());
+    if !note.is_empty() && room > 0 {
+        line.spans.push(Span::styled(fit(note, room), theme::TRAIL));
+    }
 }
 
 /// Key hints for the bottom border, most important first, keeping as many
@@ -535,9 +581,8 @@ impl Picker {
                 .take(height)
                 .map(|(i, item)| {
                     let current = Some(i) == here;
-                    browse_row(
-                        &item.label(),
-                        item.is_dir,
+                    item_row(
+                        item,
                         current,
                         true,
                         &[],
@@ -580,9 +625,8 @@ impl Picker {
             .take(height)
             .map(|(i, row)| {
                 let item = &browser.items()[row.index];
-                browse_row(
-                    &item.label(),
-                    item.is_dir,
+                item_row(
+                    item,
                     i == selected,
                     false,
                     &row.hits,

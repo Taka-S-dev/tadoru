@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use nucleo::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo::{Config, Matcher, Utf32Str};
 
+use crate::link::{self, Link};
+
 /// Upper bound on entries read per directory. Keeps a pathological folder from
 /// freezing the picker; nobody scrolls past this many rows anyway.
 pub const DIR_LIMIT: usize = 20_000;
@@ -14,10 +16,29 @@ pub const DIR_LIMIT: usize = 20_000;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Item {
     pub name: String,
+    /// A link to a folder counts as one: it is entered and chosen at its own
+    /// path. A link whose target is missing does not.
     pub is_dir: bool,
+    /// Set for a junction or symbolic link that leads to a folder, or that
+    /// leads nowhere.
+    pub link: Option<Link>,
 }
 
 impl Item {
+    /// One entry of a folder as listed, with a link to a folder counted as
+    /// a folder.
+    pub fn of(entry: &std::fs::DirEntry) -> Self {
+        let kind = entry.file_type().ok();
+        let link = kind
+            .filter(std::fs::FileType::is_symlink)
+            .and_then(|kind| link::folder_link(&entry.path(), kind));
+        Item {
+            name: entry.file_name().to_string_lossy().into_owned(),
+            is_dir: kind.is_some_and(|t| t.is_dir()) || matches!(link, Some(Link::Folder(_))),
+            link,
+        }
+    }
+
     /// Name as shown: directories carry a trailing separator. A drive's name
     /// already ends in one.
     pub fn label(&self) -> String {
@@ -26,6 +47,12 @@ impl Item {
         } else {
             self.name.clone()
         }
+    }
+
+    /// Where a link leads, drawn dimmed after the label. Empty for anything
+    /// that is not a link.
+    pub fn note(&self) -> String {
+        self.link.as_ref().map(Link::note).unwrap_or_default()
     }
 }
 
@@ -46,6 +73,7 @@ pub fn drives() -> Vec<Item> {
         .map(|bit| Item {
             name: format!("{}:{}", (b'A' + bit) as char, std::path::MAIN_SEPARATOR),
             is_dir: true,
+            link: None,
         })
         .collect()
 }
@@ -91,10 +119,7 @@ pub fn read_dir(dir: &Path) -> Vec<Item> {
     let mut items: Vec<Item> = entries
         .flatten()
         .take(DIR_LIMIT)
-        .map(|e| Item {
-            name: e.file_name().to_string_lossy().into_owned(),
-            is_dir: e.file_type().is_ok_and(|t| t.is_dir()),
-        })
+        .map(|e| Item::of(&e))
         .collect();
     items.sort_by_cached_key(|i| (!i.is_dir, i.name.to_lowercase()));
     items

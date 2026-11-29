@@ -9,6 +9,7 @@ use ignore::{DirEntry, WalkBuilder, WalkState};
 use nucleo::Injector;
 
 use crate::Mode;
+use crate::link::{Link, folder_link};
 
 /// One candidate. `display` is what is matched against and shown: the path
 /// relative to the scan root, or the whole path for the modes that read a
@@ -134,10 +135,19 @@ pub fn spawn(
             .standard_filters(false)
             .follow_links(false)
             .threads(std::thread::available_parallelism().map_or(4, |n| n.get()));
+        // Links are not followed, so a junction or symbolic link to a folder
+        // is listed as a candidate but never walked through: walking it would
+        // list its target's tree a second time, or forever where a link
+        // points at a folder above it. The standard library reports Windows
+        // junctions and directory symlinks as symlinks, and cloud placeholder
+        // folders, which are reparse points of another kind, as directories,
+        // so those are walked like any other. An excluded name hides a link
+        // as it hides a folder.
         builder.filter_entry(move |entry| {
-            !skip_reparse_directory(entry)
-                && !(entry.file_type().is_some_and(|t| t.is_dir())
-                    && exclude.contains(entry.file_name()))
+            !(entry
+                .file_type()
+                .is_some_and(|t| t.is_dir() || t.is_symlink())
+                && exclude.contains(entry.file_name()))
         });
 
         builder.build_parallel().run(|| {
@@ -243,21 +253,6 @@ fn check_scan_root(_root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(windows)]
-fn skip_reparse_directory(entry: &DirEntry) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    entry.depth() > 0
-        && entry.file_type().is_some_and(|kind| kind.is_dir())
-        && entry
-            .metadata()
-            .map_or(true, |metadata| metadata.file_attributes() & 0x400 != 0)
-}
-
-#[cfg(not(windows))]
-fn skip_reparse_directory(_entry: &DirEntry) -> bool {
-    false
-}
-
 #[cfg(all(test, windows))]
 mod network_tests {
     use super::*;
@@ -283,10 +278,13 @@ fn to_entry(root: &Arc<PathBuf>, entry: &DirEntry, mode: Mode) -> Option<Entry> 
     if entry.depth() == 0 {
         return None;
     }
-    let is_dir = entry.file_type()?.is_dir();
+    let kind = entry.file_type()?;
+    // A link to a folder is a folder to cd into, and not a file. One that
+    // leads nowhere is neither.
+    let link = || folder_link(entry.path(), kind);
     let wanted = match mode {
-        Mode::Dirs => is_dir,
-        Mode::Files => !is_dir,
+        Mode::Dirs => kind.is_dir() || matches!(link(), Some(Link::Folder(_))),
+        Mode::Files => !kind.is_dir() && link().is_none(),
         // The tree's search, which shows folders and files alike.
         Mode::Browse => true,
         Mode::Recent | Mode::Favorites => false,
@@ -375,6 +373,59 @@ fn push_saved(injector: &Injector<Entry>, mode: Mode) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a whole scan of `root` in `mode` lists, by shown name, sorted.
+    fn scanned(root: &Path, mode: Mode) -> Vec<String> {
+        let mut matcher: nucleo::Nucleo<Entry> =
+            nucleo::Nucleo::new(nucleo::Config::DEFAULT, Arc::new(|| {}), None, 1);
+        let signals = Signals {
+            done: Arc::new(AtomicBool::new(false)),
+            cancel: Arc::new(AtomicBool::new(false)),
+            truncated: Arc::new(AtomicBool::new(false)),
+        };
+        spawn(
+            root.to_path_buf(),
+            mode,
+            &["build".to_string()],
+            0,
+            matcher.injector(),
+            signals,
+        )
+        .join()
+        .unwrap()
+        .unwrap();
+        while matcher.tick(10).running {}
+        let snapshot = matcher.snapshot();
+        let mut names: Vec<String> = snapshot
+            .matched_items(..)
+            .map(|item| item.data.display.replace(MAIN_SEPARATOR, "/"))
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_link_to_a_folder_is_a_folder_to_go_to_but_is_not_walked_through() {
+        let root =
+            crate::testing::temp_dir().join(format!("tadoru-scan-links-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("real/inner")).unwrap();
+        std::fs::create_dir_all(root.join("gone")).unwrap();
+        std::fs::write(root.join("real/inside.txt"), "").unwrap();
+        crate::link::make_folder_link(&root.join("real"), &root.join("link"));
+        crate::link::make_folder_link(&root.join("gone"), &root.join("dangling"));
+        crate::link::make_folder_link(&root.join("real"), &root.join("build"));
+        std::fs::remove_dir(root.join("gone")).unwrap();
+
+        // Listed once, at the link's own path, with nothing below it: the
+        // target's tree is already listed where it really is.
+        assert_eq!(scanned(&root, Mode::Dirs), ["link", "real", "real/inner"]);
+        // An excluded name hides a link too. Neither link is a file.
+        assert_eq!(scanned(&root, Mode::Files), ["real/inside.txt"]);
+        // A scan started on the link itself walks what it leads to.
+        assert_eq!(scanned(&root.join("link"), Mode::Dirs), ["inner"]);
+        crate::testing::remove_tree(&root);
+    }
 
     #[test]
     fn a_rebuilt_path_matches_and_a_lossy_name_keeps_the_real_one() {

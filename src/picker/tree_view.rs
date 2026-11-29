@@ -12,7 +12,7 @@ use unicode_width::UnicodeWidthStr;
 
 use super::input::PAGE;
 use super::mouse::ListArea;
-use super::render::{RowMarks, draw_info, draw_prompt, with_preview};
+use super::render::{RowMarks, draw_info, draw_prompt, push_note, with_preview};
 use super::source::{Source, TICK_MS, match_positions};
 use super::{Outcome, Picker};
 use crate::tree::Tree;
@@ -478,22 +478,21 @@ impl Picker {
                 } else {
                     Span::raw("  ")
                 };
-                ListItem::new(
-                    Line::from(
-                        vec![
-                            pointer,
-                            Span::styled(node.guide.clone(), theme::BORDER),
-                            icons::span(icon),
-                        ]
-                        .into_iter()
-                        .chain(match_spans(
-                            &fit(&node.label, room),
-                            found_marks.get(&node.path).map_or(&[], Vec::as_slice),
-                        ))
-                        .collect::<Vec<_>>(),
-                    )
-                    .style(style),
-                )
+                let mut line = Line::from(
+                    vec![
+                        pointer,
+                        Span::styled(node.guide.clone(), theme::BORDER),
+                        icons::span(icon),
+                    ]
+                    .into_iter()
+                    .chain(match_spans(
+                        &fit(&node.label, room),
+                        found_marks.get(&node.path).map_or(&[], Vec::as_slice),
+                    ))
+                    .collect::<Vec<_>>(),
+                );
+                push_note(&mut line, &node.note, width);
+                ListItem::new(line.style(style))
             })
             .collect();
         frame.render_widget(List::new(rows), rows_area);

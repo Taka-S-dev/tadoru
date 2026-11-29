@@ -11,6 +11,9 @@ pub struct Node {
     pub path: PathBuf,
     /// As shown: a folder's name ends in a separator, as in browse.
     pub label: String,
+    /// Where a link leads, drawn dimmed after the label, as in browse.
+    /// Empty for anything that is not a link.
+    pub note: String,
     pub is_dir: bool,
     /// 0 for the root, 1 for what it holds, and so on.
     pub depth: usize,
@@ -311,6 +314,7 @@ fn root_node(root: &Path) -> Node {
     Node {
         path: root.to_path_buf(),
         label,
+        note: String::new(),
         is_dir: true,
         depth: 0,
         open: true,
@@ -325,6 +329,7 @@ fn children(dir: &Path, depth: usize) -> Vec<Node> {
         .map(|item| Node {
             path: dir.join(&item.name),
             label: item.label(),
+            note: item.note(),
             is_dir: item.is_dir,
             depth,
             open: false,
@@ -350,6 +355,7 @@ fn emit(
     for (path, is_dir) in kids {
         nodes.push(Node {
             label: label_of(&path, is_dir),
+            note: String::new(),
             open: below.contains_key(&path),
             dim: !matched.contains(path.as_path()),
             path: path.clone(),

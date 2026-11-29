@@ -50,6 +50,7 @@ fn a_slow_folder_shows_that_it_is_being_read_and_keys_still_answer() {
         Ok(vec![Item {
             name: "inside".into(),
             is_dir: false,
+            link: None,
         }])
     });
     picker.preview = Preview::new(reader).with_waits(

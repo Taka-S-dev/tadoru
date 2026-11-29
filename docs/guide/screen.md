@@ -142,7 +142,7 @@ determined. A search asked to start on one, as `c :net` does when the favorite i
 favorites or recent list. From a search that has moved onto one, press Tab to switch to `browse`; F5
 does not lift the restriction. Typing in the tree view is refused the same way, and the tree says
 so; its folders can still be opened one at a time. The folder the scan root links to is checked too,
-and reparse points such as junctions are not followed during a scan. `browse` still works, but
+and junctions and symbolic links are not followed during a scan. `browse` still works, but
 listing and previewing folders does go over the network. Network mounts on Linux and macOS are not
 detected.
 

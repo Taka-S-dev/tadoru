@@ -334,10 +334,7 @@ pub(super) fn read(dir: &Path) -> io::Result<Vec<Item>> {
     let mut items: Vec<Item> = std::fs::read_dir(dir)?
         .flatten()
         .take(browse::DIR_LIMIT)
-        .map(|e| Item {
-            name: e.file_name().to_string_lossy().into_owned(),
-            is_dir: e.file_type().is_ok_and(|t| t.is_dir()),
-        })
+        .map(|e| Item::of(&e))
         .collect();
     items.sort_by_cached_key(|i| (!i.is_dir, i.name.to_lowercase()));
     items.truncate(PREVIEW_LIMIT);
@@ -371,6 +368,7 @@ mod tests {
         Item {
             name: name.into(),
             is_dir,
+            link: None,
         }
     }
 

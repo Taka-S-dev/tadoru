@@ -3,6 +3,7 @@
 mod bench;
 mod drawing;
 mod keys;
+mod links;
 mod mouse;
 mod places;
 mod preview;
