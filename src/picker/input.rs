@@ -186,6 +186,7 @@ impl Picker {
             }
             (KeyCode::Char('n'), true) => self.start_naming(),
             (KeyCode::Char('b'), true) => self.toggle_pin(),
+            (KeyCode::Char('g'), true) => self.jump_to_repository(),
             (KeyCode::F(5), _) => self.refresh(),
             (KeyCode::Esc, _) => {
                 let has_filter = if self.in_tree() {

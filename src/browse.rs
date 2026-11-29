@@ -346,6 +346,18 @@ impl Browser {
         self.load(parent, left.as_deref());
     }
 
+    /// Goes up to `ancestor`, any folder above the one listed, with the
+    /// folder that leads back down selected, as `up` does for one level.
+    pub fn climb_to(&mut self, ancestor: &Path) {
+        let through = self
+            .cwd
+            .strip_prefix(ancestor)
+            .ok()
+            .and_then(|below| below.components().next())
+            .map(|part| part.as_os_str().to_string_lossy().into_owned());
+        self.load(ancestor.to_path_buf(), through.as_deref());
+    }
+
     pub fn move_selection(&mut self, delta: isize) {
         if self.rows.is_empty() {
             self.selected = 0;

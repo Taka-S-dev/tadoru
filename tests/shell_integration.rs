@@ -680,3 +680,40 @@ fn action_config_can_be_created_and_validated_without_overwriting_customizations
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr).contains("unsupported actions version"));
 }
+
+#[test]
+fn a_first_word_of_dots_or_colons_moves_where_the_search_starts() {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let base = temp_dir().join(format!("tadoru-start-{}-{nonce}", std::process::id()));
+    let repo = base.join("repo");
+    let here = repo.join("one").join("two");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    std::fs::create_dir_all(&here).unwrap();
+    std::fs::create_dir_all(repo.join("one").join("sibling")).unwrap();
+    std::fs::create_dir_all(repo.join("toplevel")).unwrap();
+    // Each query names one folder outside the shell's folder, which a
+    // search from there could not find.
+    for (query, found) in [
+        (".. sibling", repo.join("one").join("sibling")),
+        ("... toplevel", repo.join("toplevel")),
+        (":: toplevel", repo.join("toplevel")),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_tadoru"))
+            .args(["pick", "--mode", "dirs", "--select-1"])
+            .current_dir(&here)
+            .env("TADORU_QUERY", query)
+            .env("TADORU_CONFIG_DIR", base.join("config"))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{query}: {output:?}");
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap().trim_end(),
+            found.display().to_string(),
+            "{query}"
+        );
+    }
+    std::fs::remove_dir_all(&base).unwrap();
+}

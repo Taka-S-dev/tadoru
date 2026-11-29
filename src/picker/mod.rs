@@ -124,7 +124,14 @@ enum Outcome {
     Execute(Box<(crate::actions::Action, PathBuf)>),
 }
 
-pub fn run(args: PickArgs, root: PathBuf, config: Config) -> Result<Option<PathBuf>, Error> {
+/// `problem` is something asked for on the command line that could not be
+/// done, said on the screen rather than refusing to open it.
+pub fn run(
+    args: PickArgs,
+    root: PathBuf,
+    config: Config,
+    problem: Option<String>,
+) -> Result<Option<PathBuf>, Error> {
     let (mode, refused) = opening_screen(args.mode, &root);
     let mut picker = Picker::new(root, mode, config);
     picker.search_mode = first_search(args.mode);
@@ -132,6 +139,9 @@ pub fn run(args: PickArgs, root: PathBuf, config: Config) -> Result<Option<PathB
     picker.reload_pinned();
     if let Some(reason) = refused {
         picker.notice.info(reason);
+    }
+    if let Some(problem) = problem {
+        picker.notice.problem(problem);
     }
     picker.set_query(&args.query);
 
@@ -604,6 +614,28 @@ impl Picker {
                 }
             }
         }
+    }
+
+    /// Ctrl-G: up to the root of the repository the screen is in, and from a
+    /// root to the repository around it. A search keeps what was typed and
+    /// starts from there, so Ctrl-Left comes back; browse goes there as it
+    /// goes up, with the folder it came through selected.
+    fn jump_to_repository(&mut self) {
+        let here = if self.mode == Mode::Browse {
+            self.browser().cwd.clone()
+        } else {
+            self.root.clone()
+        };
+        let Some(root) = crate::repo::jump_from(&here, &self.config.exclude_roots) else {
+            self.notice.problem("Not inside a repository".into());
+            return;
+        };
+        if self.mode != Mode::Browse {
+            self.set_root(root);
+            return;
+        }
+        self.browser().climb_to(&root);
+        self.preview = None;
     }
 
     fn reload_pinned(&mut self) {

@@ -33,6 +33,7 @@ Every setting in `config.toml` is optional.
 | `temp_copy_max_mib` | `100` | The largest file a temporary copy may be, in MiB. `0` turns temporary copies off; see [the action menu](actions.md) |
 | `exclude` | `[".git", "node_modules", "dist", "build", "target"]` | Folder names skipped at any depth while scanning |
 | `scan_limit` | `200000` | The most entries one scan collects. `0` removes the limit; see [Scan limit](#scan-limit) |
+| `exclude_roots` | `[]` | Absolute paths of folders never taken for a repository root, even when they hold `.git`, such as a home folder kept under version control. See [Repository root](#repository-root) |
 
 ## Icons
 
@@ -322,6 +323,19 @@ tadoru exits.
 shell. Cancelling, a failure, or a move to the same place does not change it, and a plain `cd` is
 not recorded. If there is nowhere to go back to, or that place has been deleted, tadoru says why and
 stays put.
+
+## Repository root
+
+**Ctrl-G** goes up to the root of the repository: the nearest folder at or above the one shown that
+holds `.git`, whether that is a folder or, as in a worktree or a submodule, a file. In a search the
+search starts from there and what you typed stays; in browse and the tree it goes there as going up
+does, with the folder it came through selected. Pressed at a root, it goes on to the repository
+around it, if there is one. Either way Ctrl+← comes back. With no repository above, the bottom of
+the screen says so and nothing moves. Folders listed in `exclude_roots` are passed over.
+
+The same is there from the shell as the first word: `c :: name` searches the repository you are in
+for `name`, `c .. name` searches one level up and `c ... name` two. Outside a repository, `c ::`
+searches from where you are and says there is no repository.
 
 ## The tree view
 

@@ -12,6 +12,7 @@ The name is Japanese (辿る) for following a path to where it leads. Written in
 - You only know a file's name: `cf Cargo.toml` takes you to the folder holding it
 - You want to look around: open `c` and press Tab to browse
 - You go there often: pin it as `work`, and `c :work` searches from it wherever you are
+- It is above you: `c .. name` searches one level up, `c ... name` two, and `c :: name` from the root of the repository you are in
 
 `c`, `cf`, browse and favorites need nothing else.
 `z`, `zi` and recent read the history kept by `zoxide` (if it is missing, the screen says how to get it).
@@ -111,6 +112,7 @@ Esc clears the filter, and pressed again on an empty filter it quits. Ctrl-C alw
 | Left | Widen the search by one level. In browse, go up a level; on Windows, from the top of a drive to the list of drives |
 | Right | Go into the selection and keep going. From dirs and files it opens browse there. In browse, go down a level. In a list of places, take the screen to the place: a search starts from it, browse shows it selected |
 | Ctrl+← / Ctrl+→ | Step back or forward through the places visited: folders in browse, starting points in a search. Alt+← / Alt+→ do the same, and Ctrl-T goes back as after a tag jump in Vim |
+| Ctrl-G | Go up to the root of the repository (the nearest folder holding `.git`), keeping what you typed. At a root, go on to the repository around it. Ctrl+← comes back |
 
 The path under the top border is the folder the search covers. Click a step of it to search from
 there instead; what you typed stays.

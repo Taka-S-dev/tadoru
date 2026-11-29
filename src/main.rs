@@ -9,6 +9,7 @@ mod keys;
 mod names;
 mod open;
 mod picker;
+mod repo;
 mod scan;
 mod setup;
 mod shim;
@@ -305,29 +306,37 @@ fn pick(mut args: PickArgs) -> Result<Outcome, Box<dyn std::error::Error>> {
     if let Ok(query) = std::env::var("TADORU_QUERY") {
         args.query = query;
     }
+    let config = config::Config::load()?;
+    // Said on the screen rather than refused: the search still opens where
+    // it would have, and the rest of what was typed is still the query.
+    let mut problem = None;
     let root = match args.root.take() {
         Some(root) => favorite_or_path(&favorites::path()?, root)?,
         // Typed as the first word, `:NAME` picks where to search from, so a
         // shell command can take it as its own first argument: `c :work src`.
-        None => match args.query.split_once(char::is_whitespace) {
-            Some((first, rest)) if first.starts_with(':') => {
-                let root = favorite_or_path(&favorites::path()?, PathBuf::from(first))?;
-                args.query = rest.trim_start().to_string();
-                root
+        // `..`, `...` and `::` do the same for the folders above.
+        None => {
+            let (first, rest) = first_word(&args.query);
+            let (first, rest) = (first.to_string(), rest.to_string());
+            let here = std::env::current_dir()?;
+            if let Some(start) = start_word(&first, &here, &config.exclude_roots) {
+                args.query = rest;
+                start.unwrap_or_else(|reason| {
+                    problem = Some(reason);
+                    here
+                })
+            } else if first.starts_with(':') {
+                args.query = rest;
+                favorite_or_path(&favorites::path()?, PathBuf::from(first))?
+            } else {
+                here
             }
-            None if args.query.starts_with(':') => {
-                let root = favorite_or_path(&favorites::path()?, PathBuf::from(&args.query))?;
-                args.query.clear();
-                root
-            }
-            _ => std::env::current_dir()?,
-        },
+        }
     };
     let root = std::path::absolute(&root)?;
     if !root.is_dir() {
         return Err(format!("not a directory: {}", root.display()).into());
     }
-    let config = config::Config::load()?;
     let on_accept = args.on_accept.take();
     // Looked up once before the screen opens, so a misspelt name is reported
     // straight away instead of after a folder has been chosen. The picker only
@@ -335,7 +344,7 @@ fn pick(mut args: PickArgs) -> Result<Outcome, Box<dyn std::error::Error>> {
     if let Some(name) = &on_accept {
         actions::find(name, &root)?;
     }
-    let Some(path) = picker::run(args, root, config)? else {
+    let Some(path) = picker::run(args, root, config, problem)? else {
         return Ok(Outcome::Cancelled);
     };
     let Some(name) = on_accept else {
@@ -351,6 +360,36 @@ fn pick(mut args: PickArgs) -> Result<Outcome, Box<dyn std::error::Error>> {
     Ok(Outcome::Ran(status.code().map_or(EXIT_ERROR, |code| {
         u8::try_from(code).unwrap_or(u8::MAX)
     })))
+}
+
+/// The first word of a query and the words after it.
+fn first_word(query: &str) -> (&str, &str) {
+    match query.split_once(char::is_whitespace) {
+        Some((first, rest)) => (first, rest.trim_start()),
+        None => (query, ""),
+    }
+}
+
+/// Where a first word typed at the shell says to start from: `..` a level
+/// up, `...` two levels up and `::` the root of the repository `here` is in.
+/// None for any other word, which stays part of the query. A `::` with no
+/// repository above gives the reason instead.
+fn start_word(word: &str, here: &Path, skip: &[PathBuf]) -> Option<Result<PathBuf, String>> {
+    let up = |levels: usize| {
+        let mut folder = here;
+        for _ in 0..levels {
+            folder = folder.parent().unwrap_or(folder);
+        }
+        Ok(folder.to_path_buf())
+    };
+    match word {
+        ".." => Some(up(1)),
+        "..." => Some(up(2)),
+        "::" => {
+            Some(repo::root_of(here, skip).ok_or_else(|| "Not inside a repository".to_string()))
+        }
+        _ => None,
+    }
 }
 
 fn setup(
@@ -451,6 +490,38 @@ mod tests {
             Command::Init { out, .. } => out,
             _ => panic!("not an init command"),
         }
+    }
+
+    #[test]
+    fn a_first_word_of_dots_or_colons_says_where_to_start() {
+        let base = crate::testing::temp_dir().join(format!("tadoru-start-{}", std::process::id()));
+        let here = base.join("repo").join("src").join("picker");
+        std::fs::create_dir_all(&here).unwrap();
+        std::fs::create_dir_all(base.join("repo").join(".git")).unwrap();
+        // Nothing above the temporary directory may answer for the test.
+        let skip: Vec<PathBuf> = crate::testing::temp_dir()
+            .ancestors()
+            .map(Path::to_path_buf)
+            .collect();
+
+        assert_eq!(first_word(":: picker  tests"), ("::", "picker  tests"));
+        assert_eq!(first_word(".."), ("..", ""));
+        assert_eq!(first_word("plain"), ("plain", ""));
+
+        let start = |word| start_word(word, &here, &skip);
+        assert_eq!(start(".."), Some(Ok(base.join("repo").join("src"))));
+        assert_eq!(start("..."), Some(Ok(base.join("repo"))));
+        assert_eq!(start("::"), Some(Ok(base.join("repo"))));
+        // Only the words themselves: anything else is part of the query.
+        for word in ["~", ".", "....", "..x", ":::", ":work", "src"] {
+            assert_eq!(start(word), None, "{word}");
+        }
+        // Outside a repository, `::` says so and the search starts here.
+        assert_eq!(
+            start_word("::", &base, &skip),
+            Some(Err("Not inside a repository".to_string()))
+        );
+        crate::testing::remove_tree(&base);
     }
 
     #[test]

@@ -122,6 +122,7 @@ impl KeyMenu {
             ),
             press('[', "Back", "^Left ^T", KeyCode::Left, ctrl),
             press(']', "Forward", "^Right", KeyCode::Right, ctrl),
+            press('g', "Repository root", "^G", KeyCode::Char('g'), ctrl),
             press(
                 'a',
                 "Actions for the selection",
@@ -293,6 +294,10 @@ mod tests {
         assert!(matches!(
             menu.handle(key('a')),
             Decision::Run(Command::Press(KeyCode::Char('p'), KeyModifiers::CONTROL))
+        ));
+        assert!(matches!(
+            menu.handle(key('g')),
+            Decision::Run(Command::Press(KeyCode::Char('g'), KeyModifiers::CONTROL))
         ));
         // A letter with no row does nothing rather than closing the panel.
         assert!(matches!(menu.handle(key('z')), Decision::Stay));

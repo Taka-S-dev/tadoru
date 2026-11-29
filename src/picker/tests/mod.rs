@@ -5,6 +5,7 @@ mod drawing;
 mod keys;
 mod mouse;
 mod places;
+mod repo;
 mod screens;
 mod search;
 mod tree;

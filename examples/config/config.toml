@@ -16,3 +16,8 @@ exclude = [".git", "node_modules", "dist", "build", "target"]
 # until tadoru exits, so a scan started near the top of a drive is expensive.
 # The list says when it stopped early. 0 removes the ceiling.
 scan_limit = 200000
+
+# Folders never taken for a repository root by Ctrl-G and `c ::`, even when
+# they hold .git, such as a home folder kept under version control.
+# Absolute paths, for example ["C:/Users/me"].
+exclude_roots = []

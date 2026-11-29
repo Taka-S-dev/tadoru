@@ -20,8 +20,8 @@ pub struct Config {
     /// started near the top of a drive can cost hundreds of megabytes. The
     /// list says when it stopped early, rather than quietly going short.
     pub scan_limit: usize,
-    /// Absolute paths never treated as project roots. Reserved for later use.
-    #[allow(dead_code)]
+    /// Absolute paths never treated as project roots: the jump to the
+    /// repository root passes over them, even when they hold `.git`.
     pub exclude_roots: Vec<PathBuf>,
 }
 
@@ -117,6 +117,7 @@ mod tests {
         assert_eq!(written.mouse, default.mouse);
         assert_eq!(written.temp_copy_max_mib, default.temp_copy_max_mib);
         assert_eq!(written.exclude, default.exclude);
+        assert_eq!(written.exclude_roots, default.exclude_roots);
     }
 
     #[test]
