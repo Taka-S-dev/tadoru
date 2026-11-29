@@ -253,6 +253,8 @@ impl Picker {
         match (key.code, ctrl) {
             (KeyCode::Up, _) | (KeyCode::Char('k'), true) => self.source().move_selection(-1),
             (KeyCode::Down, _) | (KeyCode::Char('j'), true) => self.source().move_selection(1),
+            (KeyCode::PageUp, _) => self.source().move_selection(-PAGE),
+            (KeyCode::PageDown, _) => self.source().move_selection(PAGE),
             // Backspace deletes, and on an empty filter widens the search
             // as Left does, unless it has just been clearing: see
             // backspace_goes_up.

@@ -152,10 +152,10 @@ pub fn run(
         if let Some(error) = source.scan_error() {
             return Err(error.into());
         }
-        if source.matcher.snapshot().matched_item_count() == 0 {
+        if source.count() == 0 {
             return Ok(None);
         }
-        if source.matcher.snapshot().matched_item_count() == 1
+        if source.count() == 1
             && let Some(entry) = source.selected_entry()
         {
             return Ok(Some(entry.output_path(args.mode)));

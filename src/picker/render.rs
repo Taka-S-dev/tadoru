@@ -458,7 +458,7 @@ impl Picker {
             .as_mut()
             .expect("current source");
         let snapshot = source.matcher.snapshot();
-        let count = snapshot.matched_item_count();
+        let count = source.count();
         let total = snapshot.item_count();
         let mut info = vec![Span::styled(
             format!("{spinner} {count}/{total} "),

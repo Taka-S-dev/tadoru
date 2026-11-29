@@ -193,3 +193,63 @@ fn benchmark_local_tree() {
         samples[94].as_secs_f64() * 1000.0
     );
 }
+
+/// What a keystroke costs with the top of the list put in order: nucleo's
+/// matching, then the re-ordering `tick` does once the matches change. The
+/// re-ordering runs on the thread that draws, so it has to fit in a frame
+/// beside the matching.
+#[test]
+#[ignore = "local performance measurement; set TADORU_BENCH_ROOT and run in release mode"]
+fn benchmark_typing_order() {
+    use std::time::Instant;
+    let root = std::env::var_os("TADORU_BENCH_ROOT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::current_dir().unwrap());
+    let config = Config::default();
+    let ms = |start: Instant| start.elapsed().as_secs_f64() * 1000.0;
+    for mode in [Mode::Dirs, Mode::Files] {
+        // While the walk is still running every frame re-orders, with the
+        // matches growing under it.
+        let mut source = Source::start(mode, &root, &config, config.scan_limit);
+        source.set_query("s", false);
+        let mut samples = Vec::new();
+        loop {
+            let scanning = source.scanning();
+            let running = source.matcher.tick(TICK_MS).running;
+            let start = Instant::now();
+            if source.refresh_view() {
+                samples.push(ms(start));
+            }
+            if !scanning && !running {
+                break;
+            }
+        }
+        samples.sort_by(f64::total_cmp);
+        let at = |q: f64| samples[((samples.len() - 1) as f64 * q) as usize];
+        eprintln!(
+            "mode={} during_scan reorders={} order_p50_ms={:.3} order_p95_ms={:.3} order_max_ms={:.3}",
+            mode.label(),
+            samples.len(),
+            at(0.5),
+            at(0.95),
+            at(1.0)
+        );
+
+        let mut query = String::new();
+        for c in ["s", "r", "c", " ", "m", "a"] {
+            query.push_str(c);
+            let start = Instant::now();
+            source.set_query(&query, true);
+            while source.matcher.tick(TICK_MS).running {}
+            let matching = ms(start);
+            let start = Instant::now();
+            source.tick();
+            let ordering = ms(start);
+            eprintln!(
+                "mode={} query={query:?} matched={} match_ms={matching:.3} order_ms={ordering:.3}",
+                mode.label(),
+                source.count()
+            );
+        }
+    }
+}

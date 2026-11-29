@@ -235,7 +235,7 @@ impl Picker {
                 let Some(row) = rows.row_at(mouse.column, mouse.row) else {
                     return;
                 };
-                self.source_for(mode).selected = row as u32;
+                self.source_for(mode).select(row as u32);
                 // A double click goes to the place, as Right does and as a
                 // double click goes into a folder in browse. Enter, which
                 // would quit, stays on the keyboard as it does in every list.
@@ -258,7 +258,7 @@ impl Picker {
                 .min(rows.count.saturating_sub(1)),
             _ => return,
         };
-        self.source_for(mode).selected = next as u32;
+        self.source_for(mode).select(next as u32);
     }
 
     /// A press on a row naming a path outside the list: browse's side columns
@@ -368,7 +368,7 @@ impl Picker {
         } else if self.mode == Mode::Browse {
             self.browser().selected = row;
         } else {
-            self.source().selected = row as u32;
+            self.source().select(row as u32);
         }
     }
 

@@ -194,3 +194,76 @@ fn the_path_in_the_search_header_climbs_to_its_ancestors() {
     assert_eq!(picker.root, target);
     crate::testing::remove_tree(&root);
 }
+
+#[test]
+fn the_rows_drawn_are_the_rows_clicked_and_chosen_and_the_same_every_time() {
+    let root = crate::testing::temp_dir().join(format!("tadoru-order-{}", std::process::id()));
+    for name in [
+        "src",
+        "a/src",
+        "b/src",
+        "c/src",
+        "B2/src",
+        "d/e/src",
+        "lib/src/x",
+        "srcs",
+    ] {
+        std::fs::create_dir_all(root.join(name)).unwrap();
+    }
+    let draw = |picker: &mut Picker| -> Vec<String> {
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(60, 16)).unwrap();
+        terminal
+            .draw(|frame| picker.render(frame.area(), frame))
+            .unwrap();
+        let ListArea { area, count, .. } = picker.hits.rows;
+        let buffer = terminal.backend().buffer();
+        (area.y..area.y + (count as u16).min(area.height))
+            .map(|y| {
+                (area.x..area.right())
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_string()
+            })
+            .collect()
+    };
+    let open = || {
+        let mut picker = test_picker(root.clone(), Mode::Dirs);
+        picker.set_query("src");
+        picker.source().settle();
+        picker
+    };
+
+    // Two walks of the same tree hand their folders in at different times;
+    // the list drawn is the same both times.
+    let mut picker = open();
+    let shown = draw(&mut picker);
+    assert_eq!(shown, draw(&mut open()));
+    assert_eq!(shown.len(), 9, "{shown:?}");
+
+    // Every row drawn is the item a click on it selects and Enter hands over.
+    let area = picker.hits.rows.area;
+    for (row, line) in shown.iter().enumerate() {
+        picker.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: area.x + 4,
+            row: area.y + row as u16,
+            modifiers: KeyModifiers::NONE,
+        });
+        let path = picker.selected_path().expect("a row");
+        let chosen = path.strip_prefix(&root).unwrap().display().to_string();
+        assert!(
+            line.ends_with(&format!(" {chosen}")),
+            "{line:?} vs {chosen}"
+        );
+    }
+    // The match through a folder above comes last.
+    assert!(shown.last().unwrap().ends_with("x"), "{shown:?}");
+    // A page up from the last row reaches the first.
+    picker.handle_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE));
+    assert_eq!(picker.source().selected, 0);
+    picker.handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
+    assert_eq!(picker.source().selected, 8, "stops at the last row");
+    drop(picker);
+    crate::testing::remove_tree(&root);
+}

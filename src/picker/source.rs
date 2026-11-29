@@ -1,12 +1,13 @@
 //! A list of candidates fed by a scan running in the background.
 
-use std::path::Path;
+use std::cmp::Reverse;
+use std::path::{MAIN_SEPARATOR, Path};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 
-use nucleo::pattern::{CaseMatching, Normalization, Pattern};
-use nucleo::{Config as MatchConfig, Matcher, Nucleo};
+use nucleo::pattern::{Atom, CaseMatching, Normalization, Pattern};
+use nucleo::{Config as MatchConfig, Matcher, Nucleo, Snapshot, Utf32Str};
 
 use crate::Mode;
 use crate::config::Config;
@@ -14,6 +15,17 @@ use crate::scan::{self, Entry};
 
 /// Nucleo tick budget per frame. Keeps redraws under 16 ms while a scan is running.
 pub(super) const TICK_MS: u64 = 10;
+
+/// Rows at the top of a search put in a fixed order, a few screens' worth.
+/// Below them nucleo's ranking is shown as it is: only the top is read, and
+/// sorting every match on every keystroke would cost a frame on a big tree.
+const ORDERED_ROWS: usize = 200;
+/// How far the ordered rows reach when the matches around the 200th row all
+/// score the same. Taking the whole run of equal scores keeps which rows make
+/// it into the top from depending on the order the walk found them in.
+const ORDERED_ROWS_MAX: usize = 2_000;
+/// How far down a moved selection is looked for when the list changes.
+const ANCHOR_ROWS: u32 = 1_000;
 
 /// What one frame's tick did to a list.
 #[derive(Clone, Copy, Debug)]
@@ -63,6 +75,143 @@ pub(super) struct Source {
     /// once the scan has finished. With no query nucleo lists items in the order
     /// the parallel walk found them, which is noise to a reader.
     browse_order: Option<Vec<u32>>,
+    /// The order the rows are shown in, for the snapshot it was built from.
+    view: Option<View>,
+    /// Scores rows for `view`, apart from the matcher that highlights them.
+    scorer: Matcher,
+    /// The row the reader moved the selection to, by its `display`, so the
+    /// selection stays on it while matches keep arriving above it. Dropped
+    /// when the query changes.
+    anchor: Option<String>,
+}
+
+/// The rows of one snapshot in the order they are shown.
+struct View {
+    key: ViewKey,
+    order: Order,
+}
+
+/// What tells snapshots apart: the items only grow, and the matches follow
+/// the pattern, so the counts and the pattern together say whether a view
+/// still fits the snapshot.
+struct ViewKey {
+    items: u32,
+    matched: u32,
+    atoms: Vec<Atom>,
+}
+
+impl ViewKey {
+    fn of(snapshot: &Snapshot<Entry>) -> Self {
+        Self {
+            items: snapshot.item_count(),
+            matched: snapshot.matched_item_count(),
+            atoms: snapshot.pattern().column_pattern(0).atoms.clone(),
+        }
+    }
+
+    /// Whether this is the key of `snapshot`, without copying its pattern.
+    fn fits(&self, snapshot: &Snapshot<Entry>) -> bool {
+        self.items == snapshot.item_count()
+            && self.matched == snapshot.matched_item_count()
+            && self.atoms == snapshot.pattern().column_pattern(0).atoms
+    }
+}
+
+enum Order {
+    /// Nucleo's ranking as it is.
+    Ranked,
+    /// Row `r` shows nucleo's match `rows[r]`; the rows past the end of
+    /// `rows` are nucleo's own.
+    Top(Vec<u32>),
+    /// Every row, by item index, in the order the items arrived.
+    Items(Vec<u32>),
+}
+
+fn is_separator(c: char) -> bool {
+    c == MAIN_SEPARATOR || c == '/'
+}
+
+/// Whether `pattern` matches the last segment of `path` on its own, rather
+/// than only by reaching into the folders above it. A trailing separator is
+/// not a segment.
+fn matches_last_segment(pattern: &Pattern, path: Utf32Str<'_>, scorer: &mut Matcher) -> bool {
+    let mut end = path.len();
+    while end > 0 && is_separator(path.get(end as u32 - 1)) {
+        end -= 1;
+    }
+    let start = (0..end)
+        .rev()
+        .find(|&i| is_separator(path.get(i as u32)))
+        .map_or(0, |i| i + 1);
+    if start == 0 && end == path.len() {
+        return true;
+    }
+    pattern.score(path.slice(start..end), scorer).is_some()
+}
+
+/// The top of a dirs or files search in a fixed order: matches in the last
+/// segment first, then by score, then shallow paths first, then by path
+/// ignoring case. Which rows are taken depends on score alone, so the same
+/// query over the same tree shows the same rows in the same order, however
+/// the walk's threads happened to hand them in.
+fn top_order(snapshot: &Snapshot<Entry>, scorer: &mut Matcher) -> Vec<u32> {
+    let pattern = snapshot.pattern().column_pattern(0);
+    let typed = !pattern.atoms.is_empty();
+    let matched = snapshot.matched_item_count().min(ORDERED_ROWS_MAX as u32);
+    let mut boundary = None;
+    let mut rows = Vec::new();
+    for n in 0..matched {
+        let Some(item) = snapshot.get_matched_item(n) else {
+            break;
+        };
+        let text = item.matcher_columns[0].slice(..);
+        let score = pattern.score(text, scorer).unwrap_or(0);
+        // Past the first screens, only the rest of a run of equal scores.
+        match boundary {
+            Some(last) if n as usize >= ORDERED_ROWS && score != last => break,
+            _ => boundary = Some(score),
+        }
+        let display = item.data.display.as_str();
+        let ancestors_only = typed && !matches_last_segment(pattern, text, scorer);
+        let depth = display.chars().filter(|&c| is_separator(c)).count();
+        let key = (
+            ancestors_only,
+            Reverse(score),
+            depth,
+            display.to_lowercase(),
+            display,
+        );
+        rows.push((key, n));
+    }
+    rows.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    rows.into_iter().map(|(_, n)| n).collect()
+}
+
+/// Recent places in the order of the history, filtered by the query: the
+/// places whose last segment matches first, those matched only through the
+/// folders above them after.
+fn history_order(snapshot: &Snapshot<Entry>, scorer: &mut Matcher) -> Vec<u32> {
+    let pattern = snapshot.pattern().column_pattern(0);
+    let typed = !pattern.atoms.is_empty();
+    let mut first = Vec::new();
+    let mut later = Vec::new();
+    for index in 0..snapshot.item_count() {
+        let Some(item) = snapshot.get_item(index) else {
+            continue;
+        };
+        let text = item.matcher_columns[0].slice(..);
+        if !typed {
+            first.push(index);
+        } else if pattern.score(text, scorer).is_some() {
+            if matches_last_segment(pattern, text, scorer) {
+                first.push(index);
+            } else {
+                later.push(index);
+            }
+        }
+    }
+    first.append(&mut later);
+    first
 }
 
 impl Source {
@@ -98,6 +247,9 @@ impl Source {
             query_empty: true,
             browse_order: None,
             scanned_order: None,
+            view: None,
+            scorer: Matcher::new(MatchConfig::DEFAULT.match_paths()),
+            anchor: None,
         }
     }
 
@@ -110,28 +262,109 @@ impl Source {
     /// Takes the order the scan built, once every item it names has reached
     /// the snapshot. The order itself is produced by the walk, so nothing is
     /// sorted here.
-    pub(super) fn refresh_browse_order(&mut self) {
+    /// Says whether the rows on screen changed order.
+    pub(super) fn refresh_browse_order(&mut self) -> bool {
         if matches!(self.mode, Mode::Recent | Mode::Favorites)
             || self.browse_order.is_some()
             || self.scanned_order.is_none()
             || !self.scan_done.load(Ordering::Acquire)
         {
-            return;
+            return false;
         }
         let snapshot = self.matcher.snapshot();
         if snapshot.item_count() != self.matcher.injector().injected_items() {
-            return;
+            return false;
         }
         self.browse_order = self.scanned_order.take();
+        self.browsing()
     }
 
-    /// The nth row as shown: browse order when browsing, nucleo's ranking otherwise.
+    /// The nth row as shown: browse order when browsing, otherwise the order
+    /// `refresh_view` built. Everything that reads rows (drawing, the
+    /// selection, Enter, clicks, the preview) goes through here, so a row
+    /// number names the same item to all of them.
     pub(super) fn visible(&self, n: u32) -> Option<nucleo::Item<'_, Entry>> {
         let snapshot = self.matcher.snapshot();
-        match (&self.browse_order, self.browsing()) {
-            (Some(order), true) => snapshot.get_item(*order.get(n as usize)?),
-            _ => snapshot.get_matched_item(n),
+        if let (Some(order), true) = (&self.browse_order, self.browsing()) {
+            return snapshot.get_item(*order.get(n as usize)?);
         }
+        match self.order() {
+            Some(Order::Top(rows)) => {
+                snapshot.get_matched_item(rows.get(n as usize).copied().unwrap_or(n))
+            }
+            Some(Order::Items(items)) => snapshot.get_item(*items.get(n as usize)?),
+            Some(Order::Ranked) | None => snapshot.get_matched_item(n),
+        }
+    }
+
+    /// How many rows there are.
+    pub(super) fn count(&self) -> u32 {
+        match self.order() {
+            Some(Order::Items(items)) => items.len() as u32,
+            _ => self.matcher.snapshot().matched_item_count(),
+        }
+    }
+
+    /// The order of the rows, while it still fits the snapshot. One that
+    /// does not, as after the matcher was ticked from outside `tick`, is not
+    /// used: the rows are nucleo's ranking until it is built again.
+    fn order(&self) -> Option<&Order> {
+        let view = self.view.as_ref()?;
+        view.key
+            .fits(self.matcher.snapshot())
+            .then_some(&view.order)
+    }
+
+    /// Builds the order of the rows again if the snapshot has changed since
+    /// it was built. Says whether it did.
+    pub(super) fn refresh_view(&mut self) -> bool {
+        let snapshot = self.matcher.snapshot();
+        if self
+            .view
+            .as_ref()
+            .is_some_and(|view| view.key.fits(snapshot))
+        {
+            return false;
+        }
+        let key = ViewKey::of(snapshot);
+        let order = match self.mode {
+            Mode::Dirs | Mode::Files => Order::Top(top_order(snapshot, &mut self.scorer)),
+            Mode::Recent => Order::Items(history_order(snapshot, &mut self.scorer)),
+            // Favorites keep the order they have, and the tree's search
+            // builds a tree of its own from the matches.
+            Mode::Favorites | Mode::Browse => Order::Ranked,
+        };
+        self.view = Some(View { key, order });
+        true
+    }
+
+    /// Puts the selection back on the item the reader moved it to, when that
+    /// item is still near the top.
+    fn follow_anchor(&mut self) {
+        let Some(anchor) = self.anchor.as_deref() else {
+            return;
+        };
+        let found = (0..self.count().min(ANCHOR_ROWS)).find(|&n| {
+            self.visible(n)
+                .is_some_and(|item| item.data.display == anchor)
+        });
+        if let Some(row) = found {
+            self.selected = row;
+        }
+    }
+
+    /// Brings the order of the rows up to date with the snapshot, keeping
+    /// the selection on the item it was moved to. Says whether the rows
+    /// changed order.
+    fn reorder(&mut self) -> bool {
+        // Both are asked, so neither is left for a later frame.
+        let browse = self.refresh_browse_order();
+        let view = self.refresh_view();
+        if browse || view {
+            self.follow_anchor();
+        }
+        self.clamp_selection();
+        browse || view
     }
 
     pub(super) fn set_query(&mut self, query: &str, append: bool) {
@@ -140,21 +373,31 @@ impl Source {
             .reparse(0, query, CaseMatching::Ignore, Normalization::Smart, append);
         self.query_empty = query.is_empty();
         self.selected = 0;
+        self.anchor = None;
     }
 
     pub(super) fn selected_entry(&self) -> Option<Entry> {
         Some(self.visible(self.selected)?.data.clone())
     }
 
-    /// Moves the selection by `rows`, stopping at the top. The bottom is
-    /// enforced by `clamp_selection`, as matches can still be arriving.
+    /// Moves the selection by `rows`, stopping at either end.
     pub(super) fn move_selection(&mut self, rows: isize) {
         let rows = i32::try_from(rows).unwrap_or(if rows < 0 { i32::MIN } else { i32::MAX });
-        self.selected = self.selected.saturating_add_signed(rows);
+        self.select(self.selected.saturating_add_signed(rows));
+    }
+
+    /// Selects `row` as the reader chose it, by key, wheel or click. The
+    /// selection then stays on that item while the rows move under it.
+    pub(super) fn select(&mut self, row: u32) {
+        self.selected = row;
+        self.clamp_selection();
+        self.anchor = self
+            .visible(self.selected)
+            .map(|item| item.data.display.clone());
     }
 
     pub(super) fn clamp_selection(&mut self) {
-        let count = self.matcher.snapshot().matched_item_count();
+        let count = self.count();
         if count == 0 {
             self.selected = 0;
         } else if self.selected >= count {
@@ -169,11 +412,10 @@ impl Source {
         // keystroke behind it.
         let busy = self.scanning();
         let status = self.matcher.tick(if busy { TICK_MS } else { 0 });
-        self.refresh_browse_order();
-        self.clamp_selection();
+        let changed = self.reorder() || just_finished || status.changed;
         Tick {
-            changed: just_finished || status.changed,
-            redraw: just_finished || status.changed || status.running || busy,
+            changed,
+            redraw: changed || status.running || busy,
         }
     }
 
@@ -181,6 +423,7 @@ impl Source {
     pub(super) fn settle(&mut self) {
         self.finish_scan();
         while self.matcher.tick(TICK_MS).running {}
+        self.reorder();
     }
 
     /// Whether the scan is still feeding the list.
@@ -254,6 +497,9 @@ impl Source {
             selected: 0,
             query_empty: true,
             browse_order: None,
+            view: None,
+            scorer: Matcher::new(MatchConfig::DEFAULT.match_paths()),
+            anchor: None,
         }
     }
 
@@ -279,6 +525,149 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    /// A list whose scan is still running, fed by hand.
+    fn filling(mode: Mode) -> Source {
+        let mut source = Source::ended(mode, None);
+        source.scan_done.store(false, Ordering::Release);
+        source.scanned_order = None;
+        source
+    }
+
+    fn feed(source: &Source, paths: &[&str]) {
+        let injector = source.matcher.injector();
+        for path in paths {
+            injector.push(Entry::absolute(PathBuf::from(path)), |item, cols| {
+                cols[0] = item.display.as_str().into()
+            });
+        }
+    }
+
+    /// Ticks until the matcher has taken in everything fed so far.
+    fn catch_up(source: &mut Source) {
+        while source.matcher.tick(TICK_MS).running {}
+        source.tick();
+    }
+
+    fn rows(source: &Source) -> Vec<String> {
+        (0..source.count())
+            .filter_map(|n| source.visible(n))
+            .map(|item| item.data.display.clone())
+            .collect()
+    }
+
+    fn selected(source: &Source) -> String {
+        source.selected_entry().expect("a row").display
+    }
+
+    const TIED: [&str; 9] = [
+        "lib/src/main",
+        "b/src",
+        "a/src",
+        "src",
+        "c/d/src",
+        "B/Src",
+        "srcs",
+        "x/y",
+        "tools/src-gen",
+    ];
+
+    #[test]
+    fn the_same_query_lists_the_same_rows_whatever_order_they_arrived_in() {
+        let mut orders: Vec<Vec<&str>> = vec![TIED.to_vec()];
+        orders.push(TIED.iter().rev().copied().collect());
+        let mut rotated = TIED.to_vec();
+        rotated.rotate_left(4);
+        orders.push(rotated);
+
+        let mut seen = Vec::new();
+        for order in &orders {
+            let mut source = filling(Mode::Dirs);
+            source.set_query("src", false);
+            feed(&source, order);
+            catch_up(&mut source);
+            seen.push(rows(&source));
+        }
+        assert_eq!(seen[0], seen[1]);
+        assert_eq!(seen[0], seen[2]);
+        let shown = &seen[0];
+        // A folder named for the query comes before a path that matches it
+        // only through a folder above, and among equal scores the shallower
+        // path, then the path ignoring case, comes first.
+        assert_eq!(shown.last().unwrap(), "lib/src/main", "{shown:?}");
+        let at = |path: &str| shown.iter().position(|row| row == path).unwrap();
+        assert!(at("src") < at("a/src"), "{shown:?}");
+        assert!(at("a/src") < at("b/src"), "{shown:?}");
+        assert!(at("a/src") < at("B/Src"), "{shown:?}");
+        assert!(at("b/src") < at("c/d/src"), "{shown:?}");
+        assert!(!shown.contains(&"x/y".to_string()));
+    }
+
+    #[test]
+    fn a_moved_selection_stays_on_its_item_while_better_matches_arrive() {
+        let mut source = filling(Mode::Dirs);
+        source.set_query("src", false);
+        feed(&source, &["a/b/src", "a/c/src", "a/d/src"]);
+        catch_up(&mut source);
+        source.move_selection(1);
+        let chosen = selected(&source);
+        assert_eq!(chosen, "a/c/src");
+
+        // Shallower matches land above it; the highlight follows the item,
+        // not the row number.
+        feed(&source, &["src", "x/src", "y/src"]);
+        catch_up(&mut source);
+        assert_eq!(rows(&source)[0], "src");
+        assert_eq!(selected(&source), chosen);
+        assert_eq!(source.selected, 4);
+
+        // A new query starts again from the best match.
+        source.set_query("sr", false);
+        catch_up(&mut source);
+        assert_eq!(source.selected, 0);
+        assert_eq!(selected(&source), "src");
+        feed(&source, &["sr"]);
+        catch_up(&mut source);
+        assert_eq!(selected(&source), "sr", "nothing chosen: the best row");
+    }
+
+    #[test]
+    fn an_unmoved_selection_stays_on_the_best_row() {
+        let mut source = filling(Mode::Files);
+        source.set_query("note", false);
+        feed(&source, &["deep/er/note"]);
+        catch_up(&mut source);
+        feed(&source, &["note"]);
+        catch_up(&mut source);
+        assert_eq!(selected(&source), "note");
+    }
+
+    #[test]
+    fn recent_keeps_the_history_order_with_last_segment_matches_first() {
+        let mut source = filling(Mode::Recent);
+        feed(
+            &source,
+            &[
+                "C:/w/proj/inner",
+                "C:/w/other",
+                "C:/b/proj",
+                "C:/a/project",
+                "C:/w/proj",
+            ],
+        );
+        catch_up(&mut source);
+        // Nothing typed: the history as it is.
+        assert_eq!(rows(&source)[0], "C:/w/proj/inner");
+        assert_eq!(rows(&source).len(), 5);
+
+        source.set_query("proj", false);
+        catch_up(&mut source);
+        assert_eq!(
+            rows(&source),
+            ["C:/b/proj", "C:/a/project", "C:/w/proj", "C:/w/proj/inner"]
+        );
+        assert_eq!(source.count(), 4);
+    }
 
     #[test]
     fn a_real_scan_hands_back_the_whole_path_it_found() {

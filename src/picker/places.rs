@@ -164,7 +164,7 @@ impl Picker {
         let icons = self.config.icons;
         let source = self.sources[mode_index(mode)].as_mut().expect("started");
         let snapshot = source.matcher.snapshot();
-        let count = snapshot.matched_item_count();
+        let count = source.count();
         let total = snapshot.item_count();
         let scanning = source.scanning();
         // Nearly the whole width: the rows are paths, and the end of a path
@@ -235,7 +235,7 @@ impl Picker {
         let pattern = snapshot.pattern().column_pattern(0);
         let mut indices = Vec::new();
         let items: Vec<ListItem> = (first..last)
-            .filter_map(|idx| snapshot.get_matched_item(idx).map(|item| (idx, item)))
+            .filter_map(|idx| source.visible(idx).map(|item| (idx, item)))
             .map(|(idx, item)| {
                 match_positions(pattern, &item, &mut self.highlighter, &mut indices);
                 let current = idx == selected;
