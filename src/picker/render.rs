@@ -212,7 +212,12 @@ fn listing_note(listing: &Listing) -> Option<ListItem<'static>> {
         Listing::Ready(items) if items.is_empty() => "(empty)".to_string(),
         Listing::Ready(_) => return None,
         Listing::Reading => "· reading…".to_string(),
-        Listing::Failed(why) => format!("(unreadable: {why})"),
+        // The same words browse uses for its own column, where there are any.
+        Listing::Failed(why) => match why.as_str() {
+            "access denied" => "(access denied)".to_string(),
+            "not found" => "(no longer exists)".to_string(),
+            _ => format!("(unreadable: {why})"),
+        },
     };
     Some(ListItem::new(Line::styled(text, theme::MUTED)))
 }

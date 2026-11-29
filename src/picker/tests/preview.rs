@@ -88,7 +88,7 @@ fn an_unreadable_folder_says_why() {
     picker.preview = Preview::new(reader);
     picker.refresh_preview();
     let text = screen(&mut picker);
-    assert!(text.contains("(unreadable: access denied)"), "{text}");
+    assert!(text.contains("(access denied)"), "{text}");
     crate::testing::remove_tree(&root);
 }
 
