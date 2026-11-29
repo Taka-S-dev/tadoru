@@ -8,8 +8,9 @@ use ratatui::text::Span;
 use ratatui::widgets::{List, ListItem, Paragraph, Wrap};
 use unicode_width::UnicodeWidthStr;
 
-use super::input::PAGE;
+use super::input::{PAGE, history_step, opens_keys};
 use super::mouse::ListArea;
+use super::notice::Tone;
 use super::render::{RowMarks, draw_info, draw_prompt};
 use super::source::match_positions;
 use super::{Outcome, Picker, mode_index};
@@ -78,10 +79,27 @@ impl Picker {
 
     /// Keys while a list of places is open. It takes the keys a search
     /// takes, and Enter, Right and the actions work on the place selected.
+    /// The keys every screen shares that the list has no use of its own for
+    /// go on to the screen, rather than being dropped while the list is up.
     pub(super) fn handle_places_key(&mut self, key: KeyEvent) -> Outcome {
         let Some(mode) = self.places else {
             return Outcome::Continue;
         };
+        // The list of keys opens over the list, which stays where it is.
+        if opens_keys(&key) {
+            return self.handle_shared_key(key).unwrap_or(Outcome::Continue);
+        }
+        // The history moves the screen under the list, so the list gets out
+        // of the way to show where that is. A step with nowhere to go says
+        // so and leaves the list as it was.
+        if history_step(&key).is_some() {
+            let open = self.places.take();
+            let outcome = self.handle_key(key);
+            if self.notice.tone() == Some(Tone::Problem) {
+                self.places = open;
+            }
+            return outcome;
+        }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match (key.code, ctrl) {
             (KeyCode::Esc, _) => {

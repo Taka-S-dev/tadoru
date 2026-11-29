@@ -41,6 +41,28 @@ pub(super) fn opens_keys(key: &KeyEvent) -> bool {
         || (key.code == KeyCode::Char(' ') && key.modifiers == KeyModifiers::CONTROL)
 }
 
+/// The step through the history a key asks for: Ctrl or Alt with an arrow,
+/// or Ctrl-T for back.
+///
+/// Ctrl does the same as Alt. Terminals that use Alt with the arrows to move
+/// between panes never pass those keys on, and a history that only answers
+/// to them cannot be reached there at all. Ctrl-T goes back as it does after
+/// a tag jump in Vim; Alt rules out AltGr, which arrives as Ctrl+Alt on
+/// Windows.
+pub(super) fn history_step(key: &KeyEvent) -> Option<Nav> {
+    if key
+        .modifiers
+        .intersects(KeyModifiers::ALT | KeyModifiers::CONTROL)
+    {
+        match key.code {
+            KeyCode::Left => return Some(Nav::Back),
+            KeyCode::Right => return Some(Nav::Forward),
+            _ => {}
+        }
+    }
+    (key.code == KeyCode::Char('t') && key.modifiers == KeyModifiers::CONTROL).then_some(Nav::Back)
+}
+
 impl Picker {
     /// Backspace deleted a letter: for a while, a press on the empty filter
     /// clears rather than climbs.
@@ -143,30 +165,13 @@ impl Picker {
 
     /// Keys that do the same on every screen. None for a key they leave to
     /// the screen.
-    fn handle_shared_key(&mut self, key: KeyEvent) -> Option<Outcome> {
+    pub(super) fn handle_shared_key(&mut self, key: KeyEvent) -> Option<Outcome> {
         if opens_keys(&key) {
             self.keys = Some(crate::key_menu::KeyMenu::new(self.mode, self.in_tree()));
             return Some(Outcome::Continue);
         }
-        // Ctrl does the same as Alt here. Terminals that use Alt with the
-        // arrows to move between panes never pass those keys on, and a history
-        // that only answers to them cannot be reached there at all.
-        if key
-            .modifiers
-            .intersects(KeyModifiers::ALT | KeyModifiers::CONTROL)
-            && matches!(key.code, KeyCode::Left | KeyCode::Right)
-        {
-            self.navigate(if key.code == KeyCode::Right {
-                Nav::Forward
-            } else {
-                Nav::Back
-            });
-            return Some(Outcome::Continue);
-        }
-        // Ctrl-T goes back too, as it does after a tag jump in Vim. Alt rules
-        // out AltGr, which arrives as Ctrl+Alt on Windows.
-        if key.code == KeyCode::Char('t') && key.modifiers == KeyModifiers::CONTROL {
-            self.navigate(Nav::Back);
+        if let Some(nav) = history_step(&key) {
+            self.navigate(nav);
             return Some(Outcome::Continue);
         }
         // Straight to a search by its letter; favorites are the starred ones.

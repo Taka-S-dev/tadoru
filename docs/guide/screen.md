@@ -231,7 +231,10 @@ sorts first inside it, and Right again goes into it. A favorite whose folder has
 in the list so it can be unpinned, and the bottom of the screen says it is not there.
 
 The keys that act on the selection work in the list too: Ctrl-P opens the action menu for the place,
-Ctrl-O and Ctrl-E open it, and in favorites Ctrl-B unpins and Ctrl-N names. A picker opened straight
+Ctrl-O and Ctrl-E open it, and in favorites Ctrl-B unpins and Ctrl-N names. Ctrl-Space and F1 open
+the list of keys over it, and Ctrl+←, Ctrl+→ and Ctrl-T step through the history of the screen under
+it, closing the list to show where that went; with nowhere to step, the list stays and the bottom of
+the screen says so. A picker opened straight
 into a list, as `zi` does, has the list over browse of the folder the shell is in, so Esc leaves
 that browse behind. If the history cannot be read, the list shows why, and F5 tries again.
 

@@ -301,3 +301,105 @@ fn the_lists_of_places_open_on_any_width_of_screen() {
     }
     crate::testing::remove_tree(&root);
 }
+
+#[test]
+fn keys_the_list_has_no_use_for_reach_the_screen_under_it() {
+    let root = crate::testing::temp_dir().join(format!("tadoru-places-keys-{}", std::process::id()));
+    let deep = root.join("a/b");
+    std::fs::create_dir_all(&deep).unwrap();
+    std::fs::create_dir_all(root.join("notes")).unwrap();
+    // Outside the folder browsed, so no scan of it meets the favorites.
+    let config = root.with_extension("config");
+    std::fs::create_dir_all(&config).unwrap();
+    let _config = crate::testing::config_dir(&config);
+    let file = crate::favorites::path().unwrap();
+    crate::favorites::pin(&file, &root.join("notes"), Some(true), Some("notes")).unwrap();
+    let key = |code, modifiers| KeyEvent::new(code, modifiers);
+    let none = KeyModifiers::NONE;
+    let ctrl = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
+
+    // zi opens on the list over browse. The list of keys opens over it,
+    // by either key, and the list is still there once it closes.
+    let mut picker = test_picker(root.clone(), Mode::Browse);
+    picker.open_places(Mode::Favorites);
+    for open in [
+        key(KeyCode::Char(' '), KeyModifiers::CONTROL),
+        key(KeyCode::F(1), none),
+        key(KeyCode::Null, none),
+    ] {
+        picker.handle_key(open);
+        assert!(picker.keys.is_some(), "{open:?}");
+        assert_eq!(picker.places, Some(Mode::Favorites));
+        picker.handle_key(key(KeyCode::Esc, none));
+        assert!(picker.keys.is_none());
+        assert_eq!(picker.places, Some(Mode::Favorites));
+    }
+
+    // With no history the step says so and the list stays.
+    for step in [
+        ctrl_left(),
+        key(KeyCode::Right, KeyModifiers::CONTROL),
+        key(KeyCode::Left, KeyModifiers::ALT),
+        key(KeyCode::Right, KeyModifiers::ALT),
+        ctrl('t'),
+    ] {
+        picker.handle_key(step);
+        assert_eq!(picker.places, Some(Mode::Favorites), "{step:?}");
+        assert_eq!(picker.notice.tone(), Some(Tone::Problem), "{step:?}");
+        assert_eq!(picker.browser().cwd, root, "{step:?}");
+    }
+
+    // With somewhere to go back to, the screen goes there and the list
+    // gets out of the way to show it.
+    picker.browser().navigate_to(&deep);
+    picker.handle_key(ctrl('t'));
+    assert_eq!(picker.places, None);
+    assert_eq!(picker.browser().cwd, root);
+    picker.open_places(Mode::Favorites);
+    picker.handle_key(key(KeyCode::Right, KeyModifiers::ALT));
+    assert_eq!(picker.places, None);
+    assert_eq!(picker.browser().cwd, deep);
+
+    // The keys the list owns are still its own: typing, Backspace and
+    // Ctrl-H delete from its filter, not from the screen under it.
+    picker.open_places(Mode::Favorites);
+    for c in "nox".chars() {
+        picker.handle_key(key(KeyCode::Char(c), none));
+    }
+    picker.handle_key(key(KeyCode::Backspace, none));
+    assert_eq!(picker.places_query, "no");
+    picker.handle_key(ctrl('h'));
+    assert_eq!(picker.places_query, "n");
+    assert_eq!(picker.browser().cwd, deep);
+    assert_eq!(picker.places, Some(Mode::Favorites));
+    drop(picker);
+    drop(_config);
+    crate::testing::remove_tree(&root);
+    crate::testing::remove_tree(&config);
+}
+
+#[test]
+fn the_lists_open_with_nothing_typed_whatever_the_search_had() {
+    let root = crate::testing::temp_dir().join(format!("tadoru-places-fresh-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let config = root.with_extension("config");
+    std::fs::create_dir_all(&config).unwrap();
+    let _config = crate::testing::config_dir(&config);
+    let ctrl = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
+    let mut picker = test_picker(root.clone(), Mode::Dirs);
+    picker.sources[mode_index(Mode::Recent)] = Some(Source::ended(Mode::Recent, None));
+    picker.set_query("opnssl");
+    // What was typed named something under the search, not a place.
+    picker.handle_key(ctrl('s'));
+    assert_eq!(picker.places, Some(Mode::Favorites));
+    assert_eq!(picker.places_query, "");
+    picker.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
+    picker.handle_key(ctrl('r'));
+    assert_eq!(picker.places, Some(Mode::Recent));
+    assert_eq!(picker.places_query, "", "the other list starts afresh too");
+    assert_eq!(picker.query, "opnssl", "the search keeps its own");
+    drop(picker);
+    drop(_config);
+    crate::testing::remove_tree(&root);
+    crate::testing::remove_tree(&config);
+}
