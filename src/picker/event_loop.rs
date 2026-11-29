@@ -32,7 +32,17 @@ impl Picker {
                 // where it ends. A quick folder is read by the time this
                 // returns; a slow one is picked up by a later tick.
                 self.refresh_preview();
+                // The terminal shows the frame once it has all of it, rather
+                // than painting it as it arrives.
+                crossterm::queue!(
+                    terminal.backend_mut(),
+                    crossterm::terminal::BeginSynchronizedUpdate
+                )?;
                 terminal.draw(|frame| self.render(frame.area(), frame))?;
+                crossterm::execute!(
+                    terminal.backend_mut(),
+                    crossterm::terminal::EndSynchronizedUpdate
+                )?;
                 dirty = false;
             }
             if !event::poll(POLL)? {

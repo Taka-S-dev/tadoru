@@ -67,6 +67,48 @@ pub(super) fn wait_for_return() -> Result<(), Error> {
 pub(super) struct TerminalGuard {
     terminal: Screen,
     mouse: bool,
+    /// The console's output code page from before the picker set UTF-8.
+    code_page: Option<u32>,
+}
+
+/// The console's output code page. On a console that is not UTF-8, std
+/// converts what is written and hands it over at most 4 KB at a time, so a
+/// frame would reach the terminal in pieces however it was buffered. The
+/// shims switch to UTF-8 before starting the picker; one started directly,
+/// as a launcher does, is in the system's code page instead.
+#[cfg(windows)]
+mod console {
+    const UTF8: u32 = 65001;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetConsoleOutputCP() -> u32;
+        fn SetConsoleOutputCP(code_page: u32) -> i32;
+    }
+
+    /// Switches the console to UTF-8, returning the code page to go back to.
+    pub(super) fn use_utf8() -> Option<u32> {
+        // SAFETY: both take and return plain integers.
+        let old = unsafe { GetConsoleOutputCP() };
+        if old == 0 || old == UTF8 {
+            return None;
+        }
+        (unsafe { SetConsoleOutputCP(UTF8) } != 0).then_some(old)
+    }
+
+    pub(super) fn restore(code_page: u32) {
+        // SAFETY: as above.
+        unsafe { SetConsoleOutputCP(code_page) };
+    }
+}
+
+#[cfg(not(windows))]
+mod console {
+    pub(super) fn use_utf8() -> Option<u32> {
+        None
+    }
+
+    pub(super) fn restore(_: u32) {}
 }
 
 impl TerminalGuard {
@@ -78,15 +120,23 @@ impl TerminalGuard {
     /// its top edge, as the one in VS Code does, covered the tabs and prompt.
     pub(super) fn enter(mouse: bool) -> Result<Self, Error> {
         enable_raw_mode()?;
+        let code_page = console::use_utf8();
         match Self::open() {
             Ok(terminal) => {
-                let guard = Self { terminal, mouse };
+                let guard = Self {
+                    terminal,
+                    mouse,
+                    code_page,
+                };
                 if mouse {
                     crossterm::execute!(io::stderr(), EnableMouseCapture)?;
                 }
                 Ok(guard)
             }
             Err(err) => {
+                if let Some(code_page) = code_page {
+                    console::restore(code_page);
+                }
                 let _ = disable_raw_mode();
                 Err(err)
             }
@@ -130,6 +180,7 @@ impl TerminalGuard {
         self.leave();
         let out = f();
         enable_raw_mode()?;
+        self.code_page = console::use_utf8();
         self.terminal = Self::open()?;
         if self.mouse {
             crossterm::execute!(io::stderr(), EnableMouseCapture)?;
@@ -148,6 +199,11 @@ impl TerminalGuard {
         let _ = crossterm::execute!(io::stderr(), crossterm::terminal::LeaveAlternateScreen);
         let _ = disable_raw_mode();
         let _ = io::stderr().flush();
+        // After the last write in UTF-8, and before an action or the shell
+        // writes in the code page it expects.
+        if let Some(code_page) = self.code_page.take() {
+            console::restore(code_page);
+        }
     }
 }
 
