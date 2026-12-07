@@ -60,6 +60,12 @@ pub const SELECTED: Style = Style::new()
     .fg(Color::White)
     .bg(Color::Indexed(236))
     .add_modifier(Modifier::BOLD);
+/// The screen behind a panel that takes the eye: one grey, its colours and
+/// highlights gone, so only the panel reads as live.
+pub const BEHIND: Style = Style::new()
+    .fg(Color::Indexed(239))
+    .bg(Color::Reset)
+    .remove_modifier(Modifier::BOLD);
 /// A rule between groups of rows in a panel.
 pub const RULE: Style = Style::new().fg(Color::Indexed(238));
 /// Text that explains rather than lists: hints, shortcuts, suffixes.

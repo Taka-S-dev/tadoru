@@ -290,8 +290,8 @@ fn the_lists_of_places_open_on_any_width_of_screen() {
     std::fs::create_dir_all(&root).unwrap();
     let mut picker = test_picker(root.clone(), Mode::Dirs);
     picker.open_places(Mode::Favorites);
-    // A list narrower than the 40 columns it asks for still draws.
-    for width in 0..60 {
+    // A list narrower than the 60 columns it asks for still draws.
+    for width in 0..80 {
         for height in [0, 3, 10] {
             let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
             terminal
@@ -400,6 +400,85 @@ fn the_lists_open_with_nothing_typed_whatever_the_search_had() {
     assert_eq!(picker.places, Some(Mode::Recent));
     assert_eq!(picker.places_query, "", "the other list starts afresh too");
     assert_eq!(picker.query, "opnssl", "the search keeps its own");
+    drop(picker);
+    drop(_config);
+    crate::testing::remove_tree(&root);
+    crate::testing::remove_tree(&config);
+}
+
+#[test]
+fn the_favorites_open_in_the_middle_over_a_greyed_screen() {
+    use ratatui::backend::TestBackend;
+    let root =
+        crate::testing::temp_dir().join(format!("tadoru-places-middle-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("work")).unwrap();
+    std::fs::create_dir_all(root.join("notes")).unwrap();
+    let config = crate::testing::temp_dir().join(format!(
+        "tadoru-places-middle-config-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&config).unwrap();
+    let _config = crate::testing::config_dir(&config);
+    let file = crate::favorites::path().unwrap();
+    crate::favorites::pin(&file, &root.join("work"), Some(true), Some("work")).unwrap();
+    crate::favorites::pin(&file, &root.join("notes"), Some(true), None).unwrap();
+
+    let mut picker = test_picker(root.clone(), Mode::Dirs);
+    picker.open_places(Mode::Favorites);
+    let source = picker.source_for(Mode::Favorites);
+    source.finish_scan();
+    while source.matcher.tick(TICK_MS).running {}
+    let (width, height) = (100u16, 30u16);
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    terminal
+        .draw(|frame| picker.render(frame.area(), frame))
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    let row = |y: u16| -> String { (0..width).map(|x| buffer[(x, y)].symbol()).collect() };
+    // The column where `text` starts on row `y`, counted in cells.
+    let column = |y: u16, text: &str| -> Option<u16> {
+        let cells: Vec<&str> = (0..width).map(|x| buffer[(x, y)].symbol()).collect();
+        let want: Vec<String> = text.chars().map(String::from).collect();
+        (0..cells.len().saturating_sub(want.len()))
+            .find(|&x| want.iter().enumerate().all(|(i, c)| cells[x + i] == c))
+            .map(|x| x as u16)
+    };
+
+    // The panel's top border is as far from the top as its bottom border is
+    // from the bottom, give or take a row, and as far in from either side.
+    let top = (0..height)
+        .find(|&y| row(y).contains("╭ Favorites"))
+        .unwrap();
+    let bottom = (top..height)
+        .find(|&y| row(y).contains("Enter: cd"))
+        .unwrap();
+    assert!(
+        (top as i32 - (height - 1 - bottom) as i32).abs() <= 1,
+        "{top} {bottom}"
+    );
+    let left = column(top, "╭").unwrap();
+    let right = width - 1 - column(top, "╮").unwrap();
+    assert!((left as i32 - right as i32).abs() <= 1, "{left} {right}");
+
+    // What is outside the panel is greyed out.
+    assert_eq!(buffer[(0, 0)].fg, ratatui::style::Color::Indexed(239));
+
+    // A named favorite shows its :name; one without shows its folder's
+    // name there, drawn as the names are, with no colon.
+    let text: Vec<String> = (top..=bottom).map(row).collect();
+    let named = text.iter().find(|line| line.contains(":work")).unwrap();
+    assert!(named.contains("work"), "{text:?}");
+    let y = top
+        + text
+            .iter()
+            .position(|line| line.contains("notes  "))
+            .unwrap() as u16;
+    let x = column(y, "notes").unwrap();
+    assert!(!row(y).contains(":notes"), "{text:?}");
+    // The same colour as the path beside it, not greyed as a hint is.
+    let path_x = column(y, "C:").or_else(|| column(y, "…")).unwrap();
+    assert_eq!(buffer[(x, y)].fg, buffer[(path_x, y)].fg);
+
     drop(picker);
     drop(_config);
     crate::testing::remove_tree(&root);

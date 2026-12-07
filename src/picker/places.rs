@@ -15,7 +15,7 @@ use super::render::{RowMarks, draw_info, draw_prompt};
 use super::source::match_positions;
 use super::{Outcome, Picker, mode_index};
 use crate::ui::list::{highlight_line, scroll_window};
-use crate::ui::text::keep_the_end;
+use crate::ui::text::{fit, keep_the_end};
 use crate::ui::theme;
 use crate::{Mode, icons};
 
@@ -158,8 +158,10 @@ impl Picker {
         Outcome::Continue
     }
 
-    /// The list of recent places or favorites, floating at the bottom right
-    /// as the other panels do, with a prompt of its own.
+    /// The list of recent places or favorites, in the middle of the screen
+    /// with the screen under it greyed out, and a prompt of its own. It is
+    /// opened to pick one place and close again, so it takes the eye as a
+    /// palette does rather than sitting in a corner beside the list.
     pub(super) fn render_places(&mut self, mode: Mode, area: Rect, frame: &mut ratatui::Frame) {
         self.source_for(mode);
         let query = self.places_query.clone();
@@ -169,15 +171,14 @@ impl Picker {
         let count = source.count();
         let total = snapshot.item_count();
         let scanning = source.scanning();
-        // Nearly the whole width: the rows are paths, and the end of a path
-        // is what tells places apart. The screen under it still shows its
-        // prompt and where it is, which is all the list needs of it.
-        // On a screen too narrow for 40 columns it takes what there is.
+        // Three quarters of the width: the rows are paths, and the end of a
+        // path is what tells places apart. On a screen too narrow for 60
+        // columns it takes what there is.
         let widest = area.width.saturating_sub(4);
-        let width = (area.width * 9 / 10).clamp(40.min(widest), widest);
-        // Tall enough for what there is, up to two fifths of the screen, and
-        // never so short that an empty list has no room for its message.
-        let rows = (count.max(1) as u16).min(area.height * 2 / 5).max(3);
+        let width = (area.width * 3 / 4).clamp(60.min(widest), widest);
+        // Tall enough for what there is, up to three fifths of the screen,
+        // and never so short that an empty list has no room for its message.
+        let rows = (count.max(1) as u16).min(area.height * 3 / 5).max(3);
         let height = rows + 4;
         let (title, footer) = match mode {
             Mode::Favorites => (
@@ -186,7 +187,8 @@ impl Picker {
             ),
             _ => (" Recent ", " Enter: cd  Right: go  ^B: pin  Esc "),
         };
-        let panel = crate::ui::panel::float(area, width, height);
+        crate::ui::panel::dim(area, frame);
+        let panel = crate::ui::panel::center(area, width, height);
         let inner = crate::ui::panel::open_panel(panel, frame, title, footer);
         let [prompt_area, info_area, rows_area] = Layout::vertical([
             Constraint::Length(1),
@@ -248,8 +250,36 @@ impl Picker {
                 };
                 let icon = marks.prefix(&item.data.display, true);
                 let room = (rows_area.width as usize).saturating_sub(2 + icon.width());
-                let (shown, hits) = keep_the_end(&item.data.display, &indices, room);
+                let display = item.data.display.as_str();
+                // A favorite without a name has blanks where the names line
+                // up; the folder's own name goes there, drawn as the names
+                // are but without the colon, so the row is not a hole and is
+                // not taken for a name `c :name` would know. Only the drawing
+                // changes, so typing still matches the path.
+                let blank = display.len() - display.trim_start_matches(' ').len();
+                let column = (mode == Mode::Favorites && blank > 2).then(|| {
+                    let name = item.data.path();
+                    let name = name
+                        .file_name()
+                        .map_or_else(|| name.to_string_lossy(), |n| n.to_string_lossy());
+                    let name = fit(&name, blank - 2);
+                    let pad = blank - name.width();
+                    Span::raw(format!("{name}{:pad$}", ""))
+                });
+                let (text, from) = match column {
+                    Some(_) => (&display[blank..], blank as u32),
+                    None => (display, 0),
+                };
+                let at: Vec<u32> = indices
+                    .iter()
+                    .filter_map(|&i| i.checked_sub(from))
+                    .collect();
+                let room = room.saturating_sub(from as usize);
+                let (shown, hits) = keep_the_end(text, &at, room);
                 let mut line = highlight_line(current, &shown, &hits);
+                if let Some(column) = column {
+                    line.spans.insert(1, column);
+                }
                 if !icon.is_empty() {
                     line.spans.insert(1, icons::span(icon));
                 }

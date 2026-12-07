@@ -215,8 +215,10 @@ selected. Tab from there goes back to the search, which then starts from that fo
 
 **Favorites and recent places** are lists of places to go rather than somewhere to be, so they are
 not screens with a tab. **Ctrl-S** (S for the starred ones) opens the favorites and **Ctrl-R** the
-recent places, as a list at the bottom right over whichever screen you are on, the way the action
-menu opens; the same key, Esc or a click outside closes it.
+recent places, as a list in the middle of whichever screen you are on, with that screen greyed out
+behind it; the same key, Esc or a click outside closes it. A favorite with a name shows `:name`
+before its path. One without shows its folder's name there, without the colon, since
+`c :name` knows only the names given.
 
 The two also open from the mouse: `★ favorites` and `◷ recent` sit on the top border after the tabs,
 outside the brackets so they read as lists rather than as more tabs, each with its icon. A click

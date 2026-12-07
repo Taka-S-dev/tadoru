@@ -20,6 +20,25 @@ pub fn float(area: Rect, width: u16, height: u16) -> Rect {
     }
 }
 
+/// Where a panel of this size sits in the middle of `area`, shrunk to fit
+/// when the screen is smaller than it.
+pub fn center(area: Rect, width: u16, height: u16) -> Rect {
+    let width = width.min(area.width);
+    let height = height.min(area.height);
+    Rect {
+        x: area.x + (area.width - width) / 2,
+        y: area.y + (area.height - height) / 2,
+        width,
+        height,
+    }
+}
+
+/// Greys out what is already drawn in `area`, so a panel opened over it is
+/// the one thing on screen that reads as live.
+pub fn dim(area: Rect, frame: &mut ratatui::Frame) {
+    frame.buffer_mut().set_style(area, theme::BEHIND);
+}
+
 /// Clears `area`, draws the frame every floating panel shares and returns the
 /// space inside it. The picker is still drawn underneath, and the border has a
 /// colour of its own so the panel is not taken for part of it.
