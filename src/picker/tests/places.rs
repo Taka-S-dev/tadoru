@@ -476,7 +476,12 @@ fn the_favorites_open_in_the_middle_over_a_greyed_screen() {
     let x = column(y, "notes").unwrap();
     assert!(!row(y).contains(":notes"), "{text:?}");
     // The same colour as the path beside it, not greyed as a hint is.
-    let path_x = column(y, "C:").or_else(|| column(y, "…")).unwrap();
+    // The path is the first thing after the blanks that follow the name,
+    // whatever the system's paths start with.
+    let path_x = (x + "notes".len() as u16..width)
+        .skip_while(|&cx| buffer[(cx, y)].symbol() != " ")
+        .find(|&cx| buffer[(cx, y)].symbol() != " ")
+        .unwrap();
     assert_eq!(buffer[(x, y)].fg, buffer[(path_x, y)].fg);
 
     drop(picker);
