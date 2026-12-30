@@ -151,9 +151,14 @@ config/actions.json
 config/favorites.toml
 ```
 
-`config.toml` sets icons, plain lines for terminals that break the borders, whether the mouse is used, the size limit for temporary copies,
-folders to leave out of scans, and the most items one scan collects.
+`config.toml` sets icons, plain characters for lines, whether the mouse is used, the size limit
+for temporary copies, folders to leave out of scans, and the most items one scan collects.
 [The screen and keys](docs/guide/screen.md) explains each setting.
+
+If the borders break up and rows slide to the right, put `plain_symbols = true` in `config.toml`.
+Lines and marks are then drawn with `-`, `|`, `*` and the like. This happens in terminals that draw
+characters such as `─` and `★` two columns wide, mostly ones set up for Japanese, Chinese or Korean;
+see [Broken lines](docs/guide/screen.md#broken-lines).
 
 `actions.json` adds items to the Ctrl-P action menu, and each can have a one-letter key.
 See [the action menu](docs/guide/actions.md) for the format.
