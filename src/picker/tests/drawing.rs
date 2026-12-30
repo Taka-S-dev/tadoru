@@ -476,3 +476,72 @@ fn the_hints_name_the_history_keys_short_and_where_left_leads() {
     drop(picker);
     crate::testing::remove_tree(&parent);
 }
+
+#[test]
+fn plain_symbols_leave_nothing_a_terminal_could_draw_too_wide() {
+    use ratatui::backend::TestBackend;
+    use unicode_width::UnicodeWidthStr;
+    let root = crate::testing::temp_dir().join(format!("tadoru-plain-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("a/deep/folder")).unwrap();
+    for i in 0..60 {
+        std::fs::write(root.join(format!("a/file-{i}-{}", "x".repeat(90))), "").unwrap();
+    }
+    // Outside the folder browsed, so no scan of it meets the favorites.
+    let config = root.with_extension("config");
+    std::fs::create_dir_all(&config).unwrap();
+    let _config = crate::testing::config_dir(&config);
+    let file = crate::favorites::path().unwrap();
+    crate::favorites::pin(&file, &root.join("a"), Some(true), None).unwrap();
+    let press = |picker: &mut Picker, code, modifiers| {
+        picker.handle_key(KeyEvent::new(code, modifiers));
+    };
+    let ctrl = KeyModifiers::CONTROL;
+    let draw = |picker: &mut Picker, plain| {
+        picker.config.plain_symbols = plain;
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        terminal
+            .draw(|frame| picker.render(frame.area(), frame))
+            .unwrap();
+        terminal.backend().buffer().clone()
+    };
+    let check = |picker: &mut Picker, screen: &str| {
+        let (before, after) = (draw(picker, false), draw(picker, true));
+        assert_ne!(before, after, "{screen}: borders at least are replaced");
+        for (was, is) in before.content.iter().zip(&after.content) {
+            assert_eq!(is.symbol().width_cjk(), is.symbol().width(), "{screen}");
+            assert_eq!(was.style(), is.style(), "{screen}");
+            // No name here has one, so a "?" is a mark without a stand-in.
+            if is.symbol() == "?" {
+                assert_eq!(was.symbol(), "?", "{screen}: {:?}", was.symbol());
+            }
+        }
+    };
+
+    for mode in [Mode::Dirs, Mode::Files, Mode::Browse] {
+        let mut picker = test_picker(root.join("a"), mode);
+        if mode != Mode::Browse {
+            picker.source().settle();
+        }
+        picker.refresh_preview();
+        check(&mut picker, &format!("{mode:?}"));
+        press(&mut picker, KeyCode::F(1), KeyModifiers::NONE);
+        check(&mut picker, "keys");
+        press(&mut picker, KeyCode::Esc, KeyModifiers::NONE);
+        press(&mut picker, KeyCode::Char('p'), ctrl);
+        check(&mut picker, "actions");
+        press(&mut picker, KeyCode::Esc, KeyModifiers::NONE);
+        press(&mut picker, KeyCode::Char('n'), ctrl);
+        check(&mut picker, "naming");
+        press(&mut picker, KeyCode::Esc, KeyModifiers::NONE);
+        picker.open_places(Mode::Favorites);
+        picker.source_for(Mode::Favorites).settle();
+        check(&mut picker, "favorites");
+    }
+    let mut picker = test_picker(root.clone(), Mode::Browse);
+    press(&mut picker, KeyCode::BackTab, KeyModifiers::SHIFT);
+    assert!(picker.in_tree());
+    check(&mut picker, "tree");
+    drop(_config);
+    crate::testing::remove_tree(&root);
+    crate::testing::remove_tree(&config);
+}

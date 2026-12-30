@@ -151,7 +151,7 @@ config/actions.json
 config/favorites.toml
 ```
 
-`config.toml` sets icons, whether the mouse is used, the size limit for temporary copies,
+`config.toml` sets icons, plain lines for terminals that break the borders, whether the mouse is used, the size limit for temporary copies,
 folders to leave out of scans, and the most items one scan collects.
 [The screen and keys](docs/guide/screen.md) explains each setting.
 

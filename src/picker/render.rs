@@ -284,6 +284,9 @@ impl Picker {
             keys.render(area, frame);
         }
         self.render_naming(area, frame);
+        if self.config.plain_symbols {
+            crate::ui::plain::apply(frame.buffer_mut());
+        }
     }
 
     fn render_screen(&mut self, area: Rect, frame: &mut ratatui::Frame) {

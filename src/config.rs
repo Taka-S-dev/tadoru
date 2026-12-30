@@ -8,6 +8,9 @@ use serde::Deserialize;
 pub struct Config {
     /// Show Nerd Font icons. The terminal must use a compatible font.
     pub icons: bool,
+    /// Draw lines and marks in ASCII, for a terminal that gives them two
+    /// columns each. See [`crate::ui::plain`].
+    pub plain_symbols: bool,
     /// Capture mouse input for list selection and scrolling.
     pub mouse: bool,
     /// Maximum temporary copy size in MiB; zero disables temporary copies.
@@ -29,6 +32,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             icons: false,
+            plain_symbols: false,
             mouse: true,
             temp_copy_max_mib: 100,
             exclude: [".git", "node_modules", "dist", "build", "target"]
@@ -114,6 +118,7 @@ mod tests {
         let written: Config = toml::from_str(text).expect("the template must parse");
         let default = Config::default();
         assert_eq!(written.icons, default.icons);
+        assert_eq!(written.plain_symbols, default.plain_symbols);
         assert_eq!(written.mouse, default.mouse);
         assert_eq!(written.temp_copy_max_mib, default.temp_copy_max_mib);
         assert_eq!(written.exclude, default.exclude);

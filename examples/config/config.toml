@@ -3,6 +3,10 @@
 # Enable only when your terminal uses a Nerd Font.
 icons = false
 
+# Enable when borders break up and rows slide to the right: the terminal
+# draws lines and marks two columns wide. They become - | + * instead.
+plain_symbols = false
+
 # Click to select, wheel to move, and click mode labels to switch modes.
 mouse = true
 

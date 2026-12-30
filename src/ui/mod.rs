@@ -2,5 +2,6 @@
 
 pub mod list;
 pub mod panel;
+pub mod plain;
 pub mod text;
 pub mod theme;

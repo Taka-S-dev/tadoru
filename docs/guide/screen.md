@@ -29,6 +29,7 @@ Every setting in `config.toml` is optional.
 | Setting | Default | What it does |
 |---|---|---|
 | `icons` | `false` | Shows file type icons. Needs a Nerd Font; see [Icons](#icons) |
+| `plain_symbols` | `false` | Draws lines and marks in plain characters, for a terminal that shows them too wide; see [Broken lines](#broken-lines) |
 | `mouse` | `true` | Uses the mouse. `false` leaves text selection and the wheel to the terminal |
 | `temp_copy_max_mib` | `100` | The largest file a temporary copy may be, in MiB. `0` turns temporary copies off; see [the action menu](actions.md) |
 | `exclude` | `[".git", "node_modules", "dist", "build", "target"]` | Folder names skipped at any depth while scanning |
@@ -53,6 +54,22 @@ images, audio, video and archives each get their own icon. Extensions match rega
 and any other extension gets a generic file icon. Icons are coloured by kind: spreadsheets green,
 Word blue, PowerPoint orange, PDF red. File name colours and the highlighting of matched
 characters stay as they are.
+
+## Broken lines
+
+Some terminals, mostly ones set up for Japanese, Chinese or Korean, give characters such as `─`,
+`│` and `★` two columns instead of one. The borders then break up and every row slides to the
+right. If that happens, add this to the configuration file:
+
+```toml
+plain_symbols = true
+```
+
+Lines and marks are then drawn with `-`, `|`, `+`, `*` and the like. The default is `false`, as
+tadoru cannot tell how wide the terminal draws them. A character in a file name that such a
+terminal would also widen, such as `①` or `é`, is shown as `?`. This is for display only: what is
+searched and where you go use the real name. If the terminal has a setting for the width of
+ambiguous characters, making them narrow fixes the lines without this.
 
 ## Mouse and Esc
 
